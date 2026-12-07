@@ -1,11 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Reservation, Stay, getReservationStays, FactureLigne, isProformaDocument, isOfficialInvoice } from "@shared/api";
+import { toHotelYMD, addDaysToYMD, parseHotelYMDToNoon } from "@shared/hotelDates";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
 import { where, runTransaction, doc } from "firebase/firestore";
 import { db } from "@/services/firebase";
-import { useCreateFacture } from "./factures";
+import { useCreateFacture, generateSequentialDocumentNumber } from "./factures";
 import { eachDayOfInterval, addDays } from "date-fns";
 import { fetchDoc } from "./utils";
 import { Chambre } from "@shared/api";
@@ -26,22 +27,26 @@ export function reservationHasRoom(r: Reservation, roomId: string): boolean {
 
 /**
  * Calcule l'intervalle réel [resDebut, resFin) pour une chambre donnée au sein d'une réservation.
- * Prend en charge les séjours multiples et les dates spécifiques par séjour.
+ * Prend en charge les séjours multiples et les dates spécifiques par séjour,
+ * de manière strictement ancrée sur le calendrier civil de Madagascar (UTC+3).
  */
 export function getReservationRoomInterval(
   r: Reservation,
   roomId?: string,
   dateRef?: Date
-): { resDebut: Date; resFin: Date; stay?: Stay } {
+): { resDebut: Date; resFin: Date; stayStartYMD: string; stayEndYMD: string; stay?: Stay } {
   const stays = getReservationStays(r);
   let matchingStay: Stay | undefined;
 
-  if (roomId && dateRef) {
+  const dateRefYMD = dateRef ? toHotelYMD(dateRef) : undefined;
+
+  if (roomId && dateRefYMD) {
     matchingStay = stays.find((s) => {
       if (s.chambreId !== roomId) return false;
-      const start = new Date(s.dateDebut);
-      const end = s.dateFin ? new Date(s.dateFin) : addDays(start, 1);
-      return dateRef >= start && dateRef <= end;
+      const startYMD = toHotelYMD(s.dateDebut);
+      let endYMD = toHotelYMD(s.dateFin);
+      if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
+      return dateRefYMD >= startYMD && dateRefYMD < endYMD;
     });
   }
 
@@ -54,38 +59,52 @@ export function getReservationRoomInterval(
   }
 
   if (matchingStay) {
-    const resDebut = new Date(matchingStay.dateDebut);
-    const parsedFin = matchingStay.dateFin ? new Date(matchingStay.dateFin) : null;
-    const resFin = parsedFin && parsedFin > resDebut ? parsedFin : addDays(resDebut, 1);
-    return { resDebut, resFin, stay: matchingStay };
+    const startYMD = toHotelYMD(matchingStay.dateDebut);
+    let endYMD = toHotelYMD(matchingStay.dateFin);
+    if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
+    const resDebut = parseHotelYMDToNoon(startYMD);
+    const resFin = parseHotelYMDToNoon(endYMD);
+    return { resDebut, resFin, stayStartYMD: startYMD, stayEndYMD: endYMD, stay: matchingStay };
   }
 
-  const resDebut = new Date(r.dateDebut);
-  const parsedFin = r.dateFin ? new Date(r.dateFin) : null;
-  const resFin = parsedFin && parsedFin > resDebut ? parsedFin : addDays(resDebut, 1);
-  return { resDebut, resFin };
+  const startYMD = toHotelYMD(r.dateDebut);
+  let endYMD = toHotelYMD(r.dateFin);
+  if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
+  const resDebut = parseHotelYMDToNoon(startYMD);
+  const resFin = parseHotelYMDToNoon(endYMD);
+  return { resDebut, resFin, stayStartYMD: startYMD, stayEndYMD: endYMD };
 }
 
 /**
  * Détermine si une chambre est réservée pendant l'intervalle [dStart, dEnd).
  * Pour une réservation multi-séjours, chaque séjour est évalué individuellement.
  * Les jours intermédiaires entre séjours non contigus restent libres.
+ * Conforme aux standards PMS : le jour de départ (check-out) est libéré pour le prochain client.
  */
 export function isRoomReservedDuring(
   r: Reservation,
   roomId: string,
-  dStart: Date,
-  dEnd: Date
+  dStart: Date | string,
+  dEnd: Date | string
 ): boolean {
   if (r.statut === "annulee" || (r as any).statut === "no_show") return false;
   const stays = getReservationStays(r);
+  const targetStartYMD = toHotelYMD(dStart);
+  const targetEndYMD = toHotelYMD(dEnd);
+  const isSingleDayCell = targetEndYMD === addDaysToYMD(targetStartYMD, 1);
+
   return stays.some((s) => {
     if (s.statut === "annulee" || s.statut === "no_show") return false;
     if (s.chambreId !== roomId) return false;
-    const sStart = new Date(s.dateDebut);
-    const sEnd = s.dateFin ? new Date(s.dateFin) : addDays(sStart, 1);
-    const actualEnd = sEnd > sStart ? sEnd : addDays(sStart, 1);
-    return sStart < dEnd && actualEnd > dStart;
+    const sStartYMD = toHotelYMD(s.dateDebut);
+    let sEndYMD = toHotelYMD(s.dateFin);
+    if (!sEndYMD || sEndYMD <= sStartYMD) {
+      sEndYMD = addDaysToYMD(sStartYMD, 1);
+    }
+    if (isSingleDayCell) {
+      return targetStartYMD >= sStartYMD && targetStartYMD < sEndYMD;
+    }
+    return sStartYMD < targetEndYMD && sEndYMD > targetStartYMD;
   });
 }
 
@@ -310,8 +329,21 @@ export async function generateHebergementInvoice(
     const docType = options?.typeDocument || (reservation as any).typeDocument || "proforma";
     const targetedStayIds = targetedStays.map((s) => s.id);
 
-    // 1. Détection stricte des documents existants pour cette réservation afin d'éviter tout doublon
-    const allFactures = await fetchCollection<any>(tenantId, "factures");
+    // 1. Détection ciblée des documents existants pour cette réservation afin d'éviter tout téléchargement massif
+    const facturesByRes = await fetchCollection<any>(tenantId, "factures", where("reservationId", "==", reservation.id));
+    const stayInvoiceIds = allStays.map((s) => s.invoiceId).filter(Boolean);
+    let extraFactures: any[] = [];
+    if (stayInvoiceIds.length > 0) {
+      const fetched = await Promise.all(
+        stayInvoiceIds.map((invId: string) => fetchDoc<any>(tenantId, "factures", invId))
+      );
+      extraFactures = fetched.filter(Boolean);
+    }
+    const allFacturesMap = new Map<string, any>();
+    facturesByRes.forEach((f) => allFacturesMap.set(f.id, f));
+    extraFactures.forEach((f) => allFacturesMap.set(f.id, f));
+    const allFactures = Array.from(allFacturesMap.values());
+
     const isPartialStayBilling = Boolean(
       options?.stayIds &&
       options.stayIds.length > 0 &&
@@ -319,17 +351,20 @@ export async function generateHebergementInvoice(
     );
 
     const linkedFactures = allFactures.filter((f) => {
+      // Une facture ne peut être liée QUE si elle appartient STRICTEMENT à cette réservation
+      const belongsToThisRes =
+        f.reservationId === reservation.id ||
+        f.reservationIds?.includes(reservation.id) ||
+        allStays.some((s) => s.invoiceId === f.id && (f.reservationId === reservation.id || !f.reservationId));
+
+      if (!belongsToThisRes) return false;
+
       if (isPartialStayBilling) {
         // En facturation partielle par chambre/séjour, on ne lie que les factures ciblant précisément ces séjours
         const fStayIds: string[] = f.stayIds || [];
-        return targetedStayIds.some((id) => fStayIds.includes(id));
+        return fStayIds.length === 0 || targetedStayIds.some((id) => fStayIds.includes(id));
       }
-      return (
-        f.reservationId === reservation.id ||
-        f.reservationIds?.includes(reservation.id) ||
-        (f.stayIds && Array.isArray(f.stayIds) && targetedStayIds.some((id) => f.stayIds.includes(id))) ||
-        allStays.some((s) => s.invoiceId === f.id && targetedStayIds.includes(s.id))
-      );
+      return true;
     });
 
     const existingFacture = linkedFactures.find((f) => !isProformaDocument(f) && f.statut !== "annulee");
@@ -388,8 +423,20 @@ export async function generateHebergementInvoice(
         } catch (e) {}
       }
 
+      // Si c'était un devis ou une proforma, attribution d'un vrai numéro de facture officiel séquentiel
+      let officialNumero = proformaToConvert.numero;
+      if (isProformaDocument(proformaToConvert)) {
+        officialNumero = await generateSequentialDocumentNumber(
+          tenantId,
+          "facture",
+          proformaToConvert.date,
+          configDoc?.invoicePrefix || "RESI"
+        );
+      }
+
       const updates: any = {
         typeDocument: "facture",
+        numero: officialNumero,
         numeroProformaInitiale: proformaToConvert.numeroProformaInitiale || proformaToConvert.numero,
         dateProformaInitiale: proformaToConvert.dateProformaInitiale || proformaToConvert.date,
         lignes,
@@ -465,31 +512,15 @@ export async function generateHebergementInvoice(
       return { ...activeProforma, ...updates };
     }
 
-    // CAS D : Aucun document existant -> Création officielle avec suite séquentielle
+    // CAS D : Aucun document existant -> Création officielle avec suite séquentielle distincte
     const prefix = configDoc?.invoicePrefix || "RESI";
     const dFirst = targetedStays.length > 0 ? new Date(targetedStays[0].dateDebut) : new Date();
-    const year = dFirst.getFullYear();
-    const yearPrefix = `${prefix}-${year}-`;
-    const counterRef = doc(db, `tenants/${tenantId}/counters/factures_${year}`);
-
-    let nextSequence = 1;
-    try {
-      await runTransaction(db, async (transaction) => {
-        const counterDoc = await transaction.get(counterRef);
-        if (!counterDoc.exists()) {
-          transaction.set(counterRef, { current: 1 });
-          nextSequence = 1;
-        } else {
-          nextSequence = counterDoc.data().current + 1;
-          transaction.update(counterRef, { current: nextSequence });
-        }
-      });
-    } catch (err) {
-      console.error("Erreur lors de la génération du numéro de facture:", err);
-      throw new Error("Impossible de générer le numéro de facture séquentiel.");
-    }
-
-    const numero = `${yearPrefix}${String(nextSequence).padStart(4, "0")}`;
+    const numero = await generateSequentialDocumentNumber(
+      tenantId,
+      docType,
+      dFirst.toISOString(),
+      prefix
+    );
 
     const created: any = {
       numero,
@@ -599,6 +630,7 @@ export function useCreateHebergementReservation() {
 export function useUpdateHebergementReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Reservation> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -607,6 +639,10 @@ export function useUpdateHebergementReservation() {
       if (data.chambreIds && data.chambreIds.length > 0 && !data.chambreId) {
         data.chambreId = data.chambreIds[0];
       }
+
+      if (!data.updatedBy && user?.email) {
+        data.updatedBy = user.email;
+      }
       
       // On récupère l'ancienne réservation pour voir si le statut ou les montants changent
       const prev = await fetchDoc<Reservation>(tenantId, "reservations", id);
@@ -614,14 +650,20 @@ export function useUpdateHebergementReservation() {
       await updateTenantDoc(tenantId, "reservations", id, data);
       const mergedReservation = { ...prev, ...data, id } as Reservation;
 
-      // Synchroniser avec les factures existantes rattachées à cette réservation
-      const allFactures = await fetchCollection<any>(tenantId, "factures");
-      const facturesLies = allFactures.filter((f) =>
-        f.reservationId === id ||
-        f.reservationIds?.includes(id) ||
-        (f.stayIds && Array.isArray(f.stayIds) && (prev?.stays || []).some((s: any) => f.stayIds.includes(s.id))) ||
-        (prev?.stays || []).some((s: any) => s.invoiceId === f.id)
-      );
+      // Synchroniser STRICTEMENT avec les factures appartenant à cette réservation (requête ciblée sans scan complet)
+      const facturesByRes = await fetchCollection<any>(tenantId, "factures", where("reservationId", "==", id));
+      const stayInvoiceIds = (prev?.stays || []).map((s: any) => s.invoiceId).filter(Boolean);
+      let extraFactures: any[] = [];
+      if (stayInvoiceIds.length > 0) {
+        const fetched = await Promise.all(
+          stayInvoiceIds.map((invId: string) => fetchDoc<any>(tenantId, "factures", invId))
+        );
+        extraFactures = fetched.filter(Boolean);
+      }
+      const facturesMap = new Map<string, any>();
+      facturesByRes.forEach((f) => facturesMap.set(f.id, f));
+      extraFactures.forEach((f) => facturesMap.set(f.id, f));
+      const facturesLies = Array.from(facturesMap.values());
 
       if (facturesLies && facturesLies.length > 0) {
         const hasOfficial = facturesLies.some((f) => !isProformaDocument(f) && f.statut !== "annulee");
@@ -652,10 +694,10 @@ export function useUpdateHebergementReservation() {
             if (cli) {
               invUpdates.clientId = cli.id;
               invUpdates.clientNom = cli.nom || "Client";
-              if (cli.telephone) invUpdates.clientTelephone = cli.telephone;
-              if (cli.email) invUpdates.clientEmail = cli.email;
-              if (cli.adresse) invUpdates.clientAdresse = cli.adresse;
-              if (cli.agenceVoyage) invUpdates.agenceVoyage = cli.agenceVoyage;
+              invUpdates.clientTelephone = cli.telephone || "";
+              invUpdates.clientEmail = cli.email || "";
+              invUpdates.clientAdresse = cli.adresse || "";
+              invUpdates.agenceVoyage = cli.agenceVoyage || "";
             }
           }
           if (Object.keys(invUpdates).length > 0) {

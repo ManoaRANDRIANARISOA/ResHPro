@@ -16,6 +16,8 @@ import {
   DialogContent,
   DialogActions,
   Divider,
+  Alert,
+  Snackbar,
 } from "@mui/material";
 import { useMemo, useState, useEffect } from "react";
 import { format } from "date-fns";
@@ -44,6 +46,15 @@ export default function HebergementClients() {
   const deleteClient = useDeleteClient();
   const [isSubmittingNewClient, setIsSubmittingNewClient] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [snackbar, setSnackbar] = useState<{
+    open: boolean;
+    message: string;
+    severity: "success" | "error" | "warning" | "info";
+  }>({
+    open: false,
+    message: "",
+    severity: "success",
+  });
   const { data: reservationsData } = useHebergementReservations();
   const { data: chambres } = useChambres();
   const [q, setQ] = useState("");
@@ -144,11 +155,53 @@ export default function HebergementClients() {
     return JSON.stringify(formData) !== JSON.stringify(base);
   }, [formData, selected]);
 
+  const isNameEmpty = !formData.nom.trim();
+
+  async function handleSaveClient() {
+    if (!selectedId || isReadOnly) return;
+    const cleanNom = formData.nom.trim();
+    if (!cleanNom) {
+      setSnackbar({
+        open: true,
+        message: "Le champ 'Nom complet' est obligatoire. Si vous ne connaissez pas le nom, inscrivez '-' ou 'Client de passage'.",
+        severity: "warning",
+      });
+      return;
+    }
+    try {
+      await updateClient.mutateAsync({
+        id: selectedId,
+        ...formData,
+        nom: cleanNom,
+      });
+      setSnackbar({
+        open: true,
+        message: `Fiche client "${cleanNom}" mise à jour avec succès.`,
+        severity: "success",
+      });
+    } catch (e: any) {
+      setSnackbar({
+        open: true,
+        message: e?.message || "Erreur lors de la mise à jour de la fiche client.",
+        severity: "error",
+      });
+    }
+  }
+
   async function handleCreateNewClient() {
-    if (isReadOnly || !newClientForm.nom.trim() || isSubmittingNewClient) return;
+    if (isReadOnly || isSubmittingNewClient) return;
+    const cleanNom = newClientForm.nom.trim();
+    if (!cleanNom) {
+      setSnackbar({
+        open: true,
+        message: "Le champ 'Nom complet' est obligatoire. Si vous n'avez pas le nom, vous pouvez inscrire '-' ou 'Client de passage'.",
+        severity: "warning",
+      });
+      return;
+    }
+
     setIsSubmittingNewClient(true);
     try {
-      const cleanNom = newClientForm.nom.trim();
       const existing = (clientsData || []).find(
         (c) => c.nom.trim().toLowerCase() === cleanNom.toLowerCase()
       );
@@ -163,7 +216,11 @@ export default function HebergementClients() {
           origine: "",
           type: "Particulier",
         });
-        alert(`Le client "${existing.nom}" existe déjà dans le fichier clients. Sa fiche a été automatiquement sélectionnée.`);
+        setSnackbar({
+          open: true,
+          message: `Le client "${existing.nom}" existe déjà. Sa fiche a été automatiquement sélectionnée.`,
+          severity: "info",
+        });
         return;
       }
 
@@ -187,8 +244,18 @@ export default function HebergementClients() {
       if (created?.id) {
         setSelectedId(created.id);
       }
-    } catch (e) {
+      setSnackbar({
+        open: true,
+        message: `Client "${cleanNom}" créé avec succès !`,
+        severity: "success",
+      });
+    } catch (e: any) {
       console.error("Erreur création client:", e);
+      setSnackbar({
+        open: true,
+        message: e?.message || "Erreur lors de la création du client.",
+        severity: "error",
+      });
     } finally {
       setIsSubmittingNewClient(false);
     }
@@ -197,6 +264,7 @@ export default function HebergementClients() {
   async function handleDeleteClient() {
     if (!selectedId || isReadOnly) return;
     try {
+      const clientName = selected?.nom || "Client";
       await deleteClient.mutateAsync(selectedId);
       setDeleteConfirmOpen(false);
       const remaining = (clientsData || []).filter((c) => c.id !== selectedId);
@@ -205,8 +273,17 @@ export default function HebergementClients() {
       } else {
         setSelectedId("");
       }
+      setSnackbar({
+        open: true,
+        message: `Fiche client "${clientName}" supprimée avec succès.`,
+        severity: "success",
+      });
     } catch (e: any) {
-      alert(e.message || "Erreur lors de la suppression du client.");
+      setSnackbar({
+        open: true,
+        message: e?.message || "Erreur lors de la suppression du client.",
+        severity: "error",
+      });
     }
   }
 
@@ -368,15 +445,45 @@ export default function HebergementClients() {
                 <Grid item xs={12} md={6}>
                   <TextField
                     size="small"
-                    label="Nom complet"
+                    label="Nom complet *"
+                    required
                     fullWidth
                     value={formData.nom}
                     onChange={isReadOnly ? undefined : (e) => setFormData({ ...formData, nom: e.target.value })}
+                    error={isNameEmpty}
+                    helperText={
+                      isNameEmpty
+                        ? "Champ obligatoire. Si l'identité n'est pas encore connue, indiquez '-' ou 'Client de passage'."
+                        : "Nom officiel du client ou raison sociale"
+                    }
                     InputProps={{
                       readOnly: isReadOnly,
                       sx: isReadOnly ? { bgcolor: "#f8fafc" } : undefined,
                     }}
                   />
+                  {isNameEmpty && !isReadOnly && (
+                    <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.8, flexWrap: "wrap", gap: 0.5 }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                        Remplissage rapide si inconnu :
+                      </Typography>
+                      <Chip
+                        label="Mettre « - »"
+                        size="small"
+                        variant="outlined"
+                        color="warning"
+                        onClick={() => setFormData({ ...formData, nom: "-" })}
+                        sx={{ cursor: "pointer", height: 22, fontSize: "0.72rem", fontWeight: 700 }}
+                      />
+                      <Chip
+                        label="Client de passage"
+                        size="small"
+                        variant="outlined"
+                        color="primary"
+                        onClick={() => setFormData({ ...formData, nom: "Client de passage" })}
+                        sx={{ cursor: "pointer", height: 22, fontSize: "0.72rem", fontWeight: 700 }}
+                      />
+                    </Stack>
+                  )}
                 </Grid>
                 <Grid item xs={12} md={6}>
                   <TextField
@@ -523,12 +630,8 @@ export default function HebergementClients() {
                 {!isReadOnly && (
                   <Button
                     variant="contained"
-                    disabled={!isDirty || updateClient.isPending}
-                    onClick={() => {
-                      if (selectedId) {
-                        updateClient.mutate({ id: selectedId, ...formData });
-                      }
-                    }}
+                    disabled={!isDirty || isNameEmpty || updateClient.isPending}
+                    onClick={handleSaveClient}
                   >
                     {updateClient.isPending ? "Sauvegarde..." : isDirty ? "Enregistrer les modifications" : "À jour"}
                   </Button>
@@ -661,11 +764,39 @@ export default function HebergementClients() {
               <TextField
                 size="small"
                 label="Nom complet *"
+                required
                 fullWidth
                 value={newClientForm.nom}
                 onChange={(e) => setNewClientForm({ ...newClientForm, nom: e.target.value })}
+                error={newClientForm.nom !== "" && !newClientForm.nom.trim()}
+                helperText={
+                  newClientForm.nom !== "" && !newClientForm.nom.trim()
+                    ? "Ce champ ne peut pas être composé uniquement d'espaces."
+                    : "Obligatoire. Si non connu, indiquez '-' ou 'Client de passage'."
+                }
                 autoFocus
               />
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", gap: 0.5 }}>
+                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                  Remplissage rapide si inconnu :
+                </Typography>
+                <Chip
+                  label="Mettre « - »"
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  onClick={() => setNewClientForm({ ...newClientForm, nom: "-" })}
+                  sx={{ cursor: "pointer", height: 22, fontSize: "0.7rem", fontWeight: 700 }}
+                />
+                <Chip
+                  label="Client de passage"
+                  size="small"
+                  variant="outlined"
+                  color="primary"
+                  onClick={() => setNewClientForm({ ...newClientForm, nom: "Client de passage" })}
+                  sx={{ cursor: "pointer", height: 22, fontSize: "0.7rem", fontWeight: 700 }}
+                />
+              </Stack>
               <TextField
                 size="small"
                 label="Numéro de téléphone"
@@ -737,6 +868,23 @@ export default function HebergementClients() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Notification Toast */}
+      <Snackbar
+        open={snackbar.open}
+        autoHideDuration={4000}
+        onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+      >
+        <Alert
+          onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
+          severity={snackbar.severity}
+          variant="filled"
+          sx={{ width: "100%", boxShadow: 3 }}
+        >
+          {snackbar.message}
+        </Alert>
+      </Snackbar>
     </Box>
   );
 }

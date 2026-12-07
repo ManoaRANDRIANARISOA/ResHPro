@@ -146,7 +146,7 @@ export default function SuperAdminDashboard() {
       durationMonths: Number(form.subscriptionDuration) || 12,
       contactCommercial: {
         telephone: "034 71 517 89",
-        email: "commercial@reshpro.mg",
+        email: "man.wrk@gmail.com",
         nom: "ResiPro Commercial",
       },
     };
@@ -198,7 +198,7 @@ export default function SuperAdminDashboard() {
       durationMonths: Number(renewMonths) || 12,
       contactCommercial: currentSub?.contactCommercial || {
         telephone: "034 71 517 89",
-        email: "commercial@reshpro.mg",
+        email: "man.wrk@gmail.com",
         nom: "ResiPro Commercial",
       },
     };

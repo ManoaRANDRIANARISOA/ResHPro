@@ -30,7 +30,7 @@ async function updateSubscriptions() {
     durationMonths: 1,
     contactCommercial: {
       telephone: "034 71 517 89",
-      email: "commercial@reshpro.mg",
+      email: "man.wrk@gmail.com",
       nom: "Service Commercial ResiPro",
     },
     notes: "Abonnement 1 mois et 1 semaine",
@@ -49,7 +49,7 @@ async function updateSubscriptions() {
     durationMonths: 1,
     contactCommercial: {
       telephone: "034 71 517 89",
-      email: "commercial@reshpro.mg",
+      email: "man.wrk@gmail.com",
       nom: "Service Commercial ResiPro",
     },
     notes: "Abonnement 1 mois renouvelé le 20/09/2026",
@@ -68,7 +68,7 @@ async function updateSubscriptions() {
     durationMonths: 12,
     contactCommercial: {
       telephone: "034 71 517 89",
-      email: "commercial@reshpro.mg",
+      email: "man.wrk@gmail.com",
       nom: "Service Commercial ResiPro",
     },
     notes: "Espace de Démonstration",

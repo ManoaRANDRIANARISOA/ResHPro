@@ -44,6 +44,25 @@ export async function getAuthUser(user: FirebaseUser | null, forceRefresh: boole
     };
   } catch (error) {
     console.error("Failed to get custom claims", error);
+    // Retry once without forcing network refresh so transient connectivity drops
+    // do not clear tenantId and trigger an unintended logout.
+    if (forceRefresh) {
+      try {
+        const cachedResult: IdTokenResult = await user.getIdTokenResult(false);
+        const claims = cachedResult.claims;
+        return {
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName || user.email?.split('@')[0] || "Utilisateur",
+          photoURL: user.photoURL || null,
+          tenantId: (claims.tenantId as string) || null,
+          role: claims.role ? normalizeRole(claims.role as string) : null,
+          superAdmin: !!claims.superAdmin
+        };
+      } catch {
+        // Ignore fallback failure
+      }
+    }
     return {
       uid: user.uid,
       email: user.email,
@@ -65,8 +84,24 @@ export function useFirebaseAuth() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
       const authUser = await getAuthUser(firebaseUser);
-      setUser(authUser);
+      setUser((prev) => {
+        // Preserve existing claims for the same uid if a transient token read failed
+        if (prev && prev.uid === firebaseUser.uid && authUser && !authUser.tenantId && prev.tenantId) {
+          return {
+            ...authUser,
+            tenantId: prev.tenantId,
+            role: authUser.role || prev.role,
+            superAdmin: authUser.superAdmin || prev.superAdmin,
+          };
+        }
+        return authUser;
+      });
       setLoading(false);
     });
 

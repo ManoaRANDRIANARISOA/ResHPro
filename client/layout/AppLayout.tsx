@@ -19,6 +19,11 @@ import {
   Chip,
   Stack,
   Tooltip,
+  Paper,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
 } from "@mui/material";
 import LogoutIcon from "@mui/icons-material/Logout";
 import DashboardIcon from "@mui/icons-material/Dashboard";
@@ -36,6 +41,7 @@ import SettingsIcon from "@mui/icons-material/Settings";
 import BadgeIcon from "@mui/icons-material/Badge";
 import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
 import AccessTimeIcon from "@mui/icons-material/AccessTime";
+import AssessmentIcon from "@mui/icons-material/Assessment";
 import { Link, useLocation } from "react-router-dom";
 import { useRBAC } from "@/hooks/useRBAC";
 import { useAppDispatch } from "@/store";
@@ -45,6 +51,15 @@ import { useUsers } from "@/services/api";
 import { SubscriptionBanner } from "@/components/SubscriptionBanner";
 
 import MenuIcon from "@mui/icons-material/Menu";
+import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
+import CloseIcon from "@mui/icons-material/Close";
+import CheckCircleIcon from "@mui/icons-material/CheckCircle";
+import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
+import FilterListIcon from "@mui/icons-material/FilterList";
+import TrendingUpIcon from "@mui/icons-material/TrendingUp";
+import HandymanIcon from "@mui/icons-material/Handyman";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
+import HotelIcon from "@mui/icons-material/Hotel";
 
 const drawerWidth = 224;
 
@@ -74,6 +89,7 @@ export function AppLayout({ children }: PropsWithChildren) {
   const { logout, user } = useAuth();
   const { data: usersList } = useUsers();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
 
   // Nom d'affichage de l'utilisateur connecté
   const userName = useMemo(() => {
@@ -118,6 +134,8 @@ export function AppLayout({ children }: PropsWithChildren) {
     if (path.startsWith("/resto/evenements"))
       return <EventIcon fontSize="small" />;
 
+    if (path.startsWith("/financier/rapports"))
+      return <AssessmentIcon fontSize="small" />;
     if (path.startsWith("/financier"))
       return <ReceiptLongIcon fontSize="small" />;
     if (path.includes("tab=paie") || path.includes("/paie"))
@@ -140,6 +158,13 @@ export function AppLayout({ children }: PropsWithChildren) {
         location.pathname === `/${tenantId}/dashboard` ||
         location.pathname === `/${tenantId}` ||
         location.pathname === `/${tenantId}/`
+      );
+    }
+
+    if (itemPath === "/financier") {
+      return (
+        location.pathname === `/${tenantId}/financier` ||
+        location.pathname === `/${tenantId}/financier/`
       );
     }
 
@@ -304,6 +329,62 @@ export function AppLayout({ children }: PropsWithChildren) {
 
           {/* USER PROFILE & LOGOUT DECK */}
           <Stack direction="row" alignItems="center" spacing={1.5}>
+            {/* Release notes button */}
+            <Tooltip title="Découvrir les nouveautés et améliorations récentes de votre logiciel" arrow>
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={<AutoAwesomeIcon sx={{ color: "#4f46e5", fontSize: "0.95rem !important" }} />}
+                onClick={() => setReleaseNotesOpen(true)}
+                sx={{
+                  borderRadius: 999,
+                  px: 1.6,
+                  py: 0.5,
+                  fontSize: "0.75rem",
+                  fontWeight: 800,
+                  textTransform: "none",
+                  borderColor: "#c7d2fe",
+                  bgcolor: "#eef2ff",
+                  color: "#3730a3",
+                  display: { xs: "none", sm: "inline-flex" },
+                  alignItems: "center",
+                  boxShadow: "0 1px 2px rgba(79, 70, 229, 0.08)",
+                  "&:hover": {
+                    bgcolor: "#e0e7ff",
+                    borderColor: "#a5b4fc",
+                  },
+                }}
+              >
+                Nouveautés
+                <Box
+                  component="span"
+                  sx={{
+                    ml: 0.8,
+                    width: 7,
+                    height: 7,
+                    borderRadius: "50%",
+                    bgcolor: "#10b981",
+                    display: "inline-block",
+                    boxShadow: "0 0 0 2px #eef2ff",
+                  }}
+                />
+              </Button>
+            </Tooltip>
+            <Tooltip title="Nouveautés & Mises à jour" arrow>
+              <IconButton
+                size="small"
+                onClick={() => setReleaseNotesOpen(true)}
+                sx={{
+                  display: { xs: "inline-flex", sm: "none" },
+                  bgcolor: "#eef2ff",
+                  color: "#4338ca",
+                  border: "1px solid #c7d2fe",
+                }}
+              >
+                <AutoAwesomeIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+
             {/* User Profile Pill */}
             <Box
               sx={{
@@ -448,6 +529,370 @@ export function AppLayout({ children }: PropsWithChildren) {
         <SubscriptionBanner />
         {children}
       </Box>
+
+      {/* DIALOG RELEASE NOTES / NOUVEAUTÉS */}
+      <Dialog
+        open={releaseNotesOpen}
+        onClose={() => setReleaseNotesOpen(false)}
+        maxWidth="md"
+        fullWidth
+        scroll="paper"
+        PaperProps={{
+          sx: {
+            borderRadius: 3,
+            p: 0.5,
+            maxHeight: "90vh",
+            boxShadow: "0 20px 40px -15px rgba(15, 23, 42, 0.2)",
+          },
+        }}
+      >
+        <DialogTitle sx={{ pb: 1.5, pt: 2, px: { xs: 2, sm: 3 } }}>
+          <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
+            <Stack direction="row" alignItems="center" spacing={1.5}>
+              <Box
+                sx={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 2.5,
+                  bgcolor: "#eef2ff",
+                  border: "1px solid #c7d2fe",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#4f46e5",
+                  boxShadow: "0 2px 6px rgba(79, 70, 229, 0.15)",
+                }}
+              >
+                <AutoAwesomeIcon />
+              </Box>
+              <Box>
+                <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap">
+                  <Typography variant="h6" fontWeight={900} color="#0f172a" sx={{ fontSize: { xs: "1.05rem", sm: "1.2rem" } }}>
+                    Guide des Nouveautés & Mises à Jour
+                  </Typography>
+                  <Chip
+                    label="Version 2.5 • Octobre 2026"
+                    size="small"
+                    sx={{
+                      bgcolor: "#e0e7ff",
+                      color: "#3730a3",
+                      fontWeight: 800,
+                      fontSize: "0.72rem",
+                      height: 22,
+                    }}
+                  />
+                </Stack>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.2, fontSize: "0.82rem" }}>
+                  Découvrez les évolutions clés déployées pour sécuriser votre facturation et faciliter votre gestion hôtelière.
+                </Typography>
+              </Box>
+            </Stack>
+            <IconButton
+              size="small"
+              onClick={() => setReleaseNotesOpen(false)}
+              sx={{
+                color: "#94a3b8",
+                "&:hover": { bgcolor: "#f1f5f9", color: "#0f172a" },
+              }}
+            >
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </Stack>
+        </DialogTitle>
+
+        <DialogContent dividers sx={{ py: 2.5, px: { xs: 2, sm: 3 } }}>
+          <Stack spacing={2.5}>
+            {/* Bannière d'accueil client / reassurance */}
+            <Paper
+              elevation={0}
+              sx={{
+                p: 2,
+                borderRadius: 2.5,
+                background: "linear-gradient(135deg, #f0fdf4 0%, #eff6ff 100%)",
+                border: "1px solid #bbf7d0",
+              }}
+            >
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }} justifyContent="space-between">
+                <Box>
+                  <Stack direction="row" alignItems="center" spacing={1}>
+                    <VerifiedUserIcon sx={{ color: "#059669", fontSize: "1.2rem" }} />
+                    <Typography variant="subtitle2" fontWeight={900} color="#065f46">
+                      Chère équipe hôtelière & Direction
+                    </Typography>
+                  </Stack>
+                  <Typography variant="body2" color="#1e3a5f" sx={{ mt: 0.5, lineHeight: 1.5, fontSize: "0.85rem" }}>
+                    Cette mise à jour majeure a été spécialement conçue pour renforcer la sécurité de votre comptabilité, vous faire gagner du temps en réception et vous offrir une visibilité financière parfaite sans effort.
+                  </Typography>
+                </Box>
+                <Chip
+                  icon={<CheckCircleIcon sx={{ fontSize: "1rem !important", color: "#059669" }} />}
+                  label="Déploiement vérifié"
+                  sx={{
+                    bgcolor: "#ffffff",
+                    border: "1px solid #a7f3d0",
+                    color: "#065f46",
+                    fontWeight: 800,
+                    fontSize: "0.75rem",
+                    alignSelf: { xs: "flex-start", sm: "center" },
+                  }}
+                />
+              </Stack>
+            </Paper>
+
+            {/* 4 piliers synthétiques */}
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", md: "repeat(4, 1fr)" },
+                gap: 1.5,
+              }}
+            >
+              <Paper sx={{ p: 1.5, borderRadius: 2, bgcolor: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                <Typography variant="caption" fontWeight={800} color="#059669" sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                  🛡️ SÉCURITÉ COMPTABLE
+                </Typography>
+                <Typography variant="body2" fontWeight={800} color="#0f172a" sx={{ mt: 0.5, fontSize: "0.84rem" }}>
+                  1 Réservation = 1 Facture
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.3, lineHeight: 1.4 }}>
+                  Fin des doublons et alerte immédiate sur les séjours non facturés.
+                </Typography>
+              </Paper>
+
+              <Paper sx={{ p: 1.5, borderRadius: 2, bgcolor: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                <Typography variant="caption" fontWeight={800} color="#16a34a" sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                  ✨ PLANNING CLAIR & PUR
+                </Typography>
+                <Typography variant="body2" fontWeight={800} color="#0f172a" sx={{ mt: 0.5, fontSize: "0.84rem" }}>
+                  Fusion & Pulsation Douce
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.3, lineHeight: 1.4 }}>
+                  Nuitées regroupées, zéro (1n) superflu et repérage visuel élégant.
+                </Typography>
+              </Paper>
+
+              <Paper sx={{ p: 1.5, borderRadius: 2, bgcolor: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                <Typography variant="caption" fontWeight={800} color="#dc2626" sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                  📜 PROFORMAS ISOLÉES
+                </Typography>
+                <Typography variant="body2" fontWeight={800} color="#0f172a" sx={{ mt: 0.5, fontSize: "0.84rem" }}>
+                  Séquence Fiscale PRO-
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.3, lineHeight: 1.4 }}>
+                  Série autonome sans impacter la chronologie officielle RESI-.
+                </Typography>
+              </Paper>
+
+              <Paper sx={{ p: 1.5, borderRadius: 2, bgcolor: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                <Typography variant="caption" fontWeight={800} color="#4f46e5" sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+                  📊 NOUVEAU MODULE
+                </Typography>
+                <Typography variant="body2" fontWeight={800} color="#0f172a" sx={{ mt: 0.5, fontSize: "0.84rem" }}>
+                  Rapports & Statistiques
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.3, lineHeight: 1.4 }}>
+                  Analyse directe du CA, de l'occupation et de la trésorerie.
+                </Typography>
+              </Paper>
+            </Box>
+
+            {/* DÉTAILS SECTION PAR SECTION */}
+            <Typography variant="subtitle2" fontWeight={900} color="#0f172a" sx={{ textTransform: "uppercase", letterSpacing: 0.5, fontSize: "0.75rem", pt: 1 }}>
+              Détails des améliorations par pôle de travail
+            </Typography>
+
+            {/* 1. Facturation & Monétisation */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#ecfdf5", color: "#059669", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <ReceiptLongIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    1. Facturation Sécurisée & Règle d'or « 1 Réservation = 1 Facture »
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Comptabilité & Encaissements" sx={{ bgcolor: "#ecfdf5", color: "#047857", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Zéro doublon garanti :</strong> Le système verrouille strictement la règle métier : un séjour ne peut être rattaché qu'à une seule facture définitive active. Les modifications successives n'engendrent plus de factures fantômes.
+                <br />
+                • <strong>Action intelligente Devis / Facture :</strong> Si une facture proforma ou un devis a déjà été préparé pour un dossier, le bouton d'action affiche clairement <span style={{ color: "#059669", fontWeight: 700 }}>« Convertir en Facture »</span> au lieu de risquer d'en créer une autre. S'il s'agit d'un nouveau séjour sans document, il affiche <span style={{ color: "#2563eb", fontWeight: 700 }}>« Facturer »</span>.
+                <br />
+                • <strong>Alerte automatique « Séjours sans facture » :</strong> Un filtre visuel dédié vous indique instantanément les dossiers de clients ayant séjourné mais dont la facture n'a pas encore été émise. Zéro oubli, zéro chiffre d'affaires qui passe sous le radar !
+                <br />
+                • <strong>Étanchéité totale Particuliers vs Agences :</strong> Les clients individuels ne peuvent plus être associés par erreur à une agence de voyage partenaire.
+                <br />
+                • <strong>Nettoyage automatique des annulations :</strong> Les réservations annulées sont immédiatement écartées des listes à facturer pour ne pas fausser vos rappels.
+              </Typography>
+            </Paper>
+
+            {/* 2. Nouveau module Rapports & Statistiques */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#eef2ff", color: "#4f46e5", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <AssessmentIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    2. Nouveau Module Autonome « Rapports & Statistiques »
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Direction & Décision" sx={{ bgcolor: "#eef2ff", color: "#4338ca", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Accès direct dans le menu :</strong> Retrouvez sous le menu <em>Financier</em> deux espaces distincts et bien organisés : <em>« Facturation & Dossiers »</em> pour les opérations quotidiennes et <em>« Rapports & Statistiques »</em> pour l'analyse globale.
+                <br />
+                • <strong>Tableau de bord de rentabilité complet :</strong> Suivez en temps réel le Chiffre d'Affaires total encaissé, le Taux d'occupation de vos chambres, la Fréquentation du restaurant, et le Flux net de trésorerie (Règlements reçus vs Dépenses & Salaires).
+                <br />
+                • <strong>Facturier quotidien plus rapide :</strong> En déportant les calculs de statistiques dans cette nouvelle page dédiée, votre facturier quotidien s'affiche et réagit beaucoup plus rapidement.
+              </Typography>
+            </Paper>
+
+            {/* 3. Barre de filtres visuelle anti-fatigue */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#e0f2fe", color: "#0284c7", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <FilterListIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    3. Barre de Recherche & Filtres Visuels « Anti-Fatigue »
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Confort Quotidien" sx={{ bgcolor: "#e0f2fe", color: "#0369a1", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Lecture instantanée par icônes et compteurs :</strong> Fini les longs blocs textuels qui fatiguent la vue. Des boutons épurés avec pastilles chiffrées vous montrent en temps réel : <em>À facturer</em>, <em>Proformas en cours</em>, <em>Payées</em>, <em>En retard</em>, <em>Annulées</em>.
+                <br />
+                • <strong>Filtrage par pôle d'activité en 1 clic :</strong> Isolez instantanément les factures d'Hébergement 🏨, du Restaurant 🍽️ ou des Événements & Extras 🎉.
+                <br />
+                • <strong>Filtre Particuliers vs Agences :</strong> Distinguez immédiatement vos clients directs 👤 de vos partenaires Agences de voyage ✈️.
+                <br />
+                • <strong>Vue Dossiers vs Vue Liste :</strong> Choisissez à tout moment de regrouper les factures par séjour client ou de consulter la liste chronologique selon votre tâche en cours.
+              </Typography>
+            </Paper>
+
+            {/* 4. Clarté des Nuitées, Fusion Intelligente & Pulsation Élégante */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#f0fdf4", color: "#16a34a", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <CalendarMonthIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    4. Clarté des Nuitées, Fusion Intelligente & Guidage Visuel Doux
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Expérience Réception & Planning" sx={{ bgcolor: "#f0fdf4", color: "#15803d", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Fusion automatique des tranches consécutives :</strong> Lorsque vous réservez plusieurs nuits d'affilée pour une même chambre, elles sont automatiquement regroupées en une seule période limpide (ex: <em>23/10 → 25/10 (2 nuits)</em>) au lieu de répéter chaque nuitée séparément.
+                <br />
+                • <strong>Suppression du bruit visuel « (1n) » :</strong> Pour les séjours d'une seule nuit, la mention redondante « (1n) » ou « (1 nuit) » s'efface pour un affichage propre, épuré et plus lisible.
+                <br />
+                • <strong>Badge « Groupe (X ch.) » :</strong> Lorsque plusieurs chambres partagent les mêmes dates de séjour, un badge synthétique remplace les longues listes de puces répétitives.
+                <br />
+                • <strong>Pulsation douce et élégante :</strong> En survolant ou en ouvrant une réservation, les nuitées concernées pulsent avec une animation feutrée et non agressive sur le planning et dans la fenêtre d'édition pour vous repérer en un clin d'œil sans fatigue visuelle.
+                <br />
+                • <strong>Zéro décalage de dates (Calage UTC+3 Madagascar) :</strong> Harmonisation parfaite du calendrier : les cases sélectionnées correspondent rigoureusement aux dates civiles locales sans aucun décalage de minuit.
+              </Typography>
+            </Paper>
+
+            {/* 5. Isolation Fiscale des Proformas & Sécurisation des Stocks */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#fef2f2", color: "#dc2626", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <ReceiptLongIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    5. Séparation Stricte Proformas vs Factures & Intégrité des Stocks
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Rigueur Comptable & Fiscale" sx={{ bgcolor: "#fef2f2", color: "#b91c1c", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Numérotation officielle préservée :</strong> Les devis et proformas disposent désormais de leur propre série indépendante <code>PRO-2026-XXXX</code>, garantissant que les factures officielles <code>RESI-2026-XXXX</code> conservent une continuité numérique stricte sans rupture ni trou de séquence fiscale.
+                <br />
+                • <strong>Synchronisation automatique des stocks :</strong> La validation d'une proforma déduit automatiquement les consommables et extras, et l'annulation d'un dossier restitue immédiatement les quantités en stock.
+                <br />
+                • <strong>Fiches clients dédoublonnées :</strong> La saisie assistée au desk évite la création de fiches en doublon et met à jour en toute sécurité les coordonnées existantes (téléphone, agence, provenance).
+              </Typography>
+            </Paper>
+
+            {/* 6. Planning Réception & Traçabilité */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#fef3c7", color: "#d97706", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <CalendarMonthIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    6. Traçabilité des Collaborateurs & Historique
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Accueil & Réception" sx={{ bgcolor: "#fef3c7", color: "#b45309", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Priorité aux arrivées et séjours en cours :</strong> Le tableau sous le calendrier met en avant les séjours actuels et futurs pour un enregistrement fluide lors du check-in au desk.
+                <br />
+                • <strong>Onglet « Historique passé » :</strong> Retrouvez tous les séjours antérieurs en un clic dans leur onglet dédié sans alourdir le calendrier quotidien.
+                <br />
+                • <strong>Audit & Suivi d'équipe :</strong> Chaque réservation mentionne le collaborateur qui l'a créée ou modifiée, facilitant le passage de consignes entre collègues du matin et du soir.
+              </Typography>
+            </Paper>
+
+            {/* 7. Maintenance des Chambres */}
+            <Paper sx={{ p: 2, borderRadius: 2.5, bgcolor: "#ffffff", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: "#f1f5f9", color: "#475569", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <HandymanIcon fontSize="small" />
+                  </Box>
+                  <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                    7. Gestion Technique & Maintenance des Chambres
+                  </Typography>
+                </Stack>
+                <Chip size="small" label="Entretien & Logistique" sx={{ bgcolor: "#f1f5f9", color: "#334155", fontWeight: 800, fontSize: "0.7rem" }} />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65, fontSize: "0.84rem" }}>
+                • <strong>Planning libéré :</strong> Le formulaire de mise hors service a été retiré du calendrier principal pour garder un planning 100% dédié aux clients.
+                <br />
+                • <strong>Centralisation dans « Tarifs & Catégories » :</strong> Les périodes de travaux, maintenance et réouverture de chambres sont désormais gérées sereinement dans l'onglet Hébergement → Tarifs.
+              </Typography>
+            </Paper>
+          </Stack>
+        </DialogContent>
+
+        <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 2, bgcolor: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} justifyContent="space-between" alignItems={{ sm: "center" }} sx={{ width: "100%" }}>
+            <Stack direction="row" alignItems="center" spacing={1}>
+              <HelpOutlineIcon sx={{ color: "#64748b", fontSize: "1.1rem" }} />
+              <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                Toutes vos données historiques ont été auditées, réconciliées et sécurisées.
+              </Typography>
+            </Stack>
+            <Button
+              variant="contained"
+              onClick={() => setReleaseNotesOpen(false)}
+              sx={{
+                fontWeight: 800,
+                borderRadius: 2,
+                px: 3,
+                py: 1,
+                bgcolor: "#4f46e5",
+                textTransform: "none",
+                fontSize: "0.85rem",
+                boxShadow: "0 2px 8px rgba(79, 70, 229, 0.25)",
+                "&:hover": { bgcolor: "#4338ca" },
+              }}
+            >
+              J'ai compris • Continuer
+            </Button>
+          </Stack>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

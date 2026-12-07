@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { setDoc, doc, collection, getDocs, updateDoc, deleteField } from "firebase/firestore";
 import { db } from "@/services/firebase";
+import { auth } from "@/services/firebase-auth";
 import { TenantConfig, TenantPublicConfig, TenantSubscription } from "@shared/tenant";
 import { cleanData } from "./utils";
 
@@ -173,13 +174,36 @@ export function useUpdateTenantSubscription() {
       tenantId: string;
       subscription: TenantSubscription;
     }) => {
-      // Nettoyer les données et supprimer suspendedReason si non défini
+      // 1. Tenter d'abord via le backend Express (droits Admin garantis sans blocage de règles Firestore)
+      try {
+        const currentUser = auth.currentUser;
+        if (currentUser) {
+          const token = await currentUser.getIdToken();
+          const response = await fetch("/api/superadmin/subscription", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ tenantId, subscription }),
+          });
+          if (response.ok) {
+            const data = await response.json();
+            if (data.success) {
+              return { tenantId, subscription };
+            }
+          }
+        }
+      } catch (err) {
+        console.warn("Backend API superadmin indisponible, tentative Firestore directe:", err);
+      }
+
+      // 2. Repli direct Firestore
       const cleanSub: any = cleanData({ ...subscription });
       if (!cleanSub.suspendedReason) {
         cleanSub.suspendedReason = deleteField();
       }
 
-      // Met à jour à la fois config et publicConfig
       await setDoc(
         doc(db, `tenants/${tenantId}/publicConfig/main`),
         { subscription: cleanSub },
@@ -211,6 +235,35 @@ export function useUpdateTenantModules() {
       tenantId: string;
       modules: TenantConfig["modules"];
     }) => {
+      // 1. Tenter via backend Express
+      try {
+        const currentUser = auth.currentUser;
+        if (currentUser) {
+          const token = await currentUser.getIdToken();
+          const response = await fetch("/api/superadmin/modules", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ tenantId, modules }),
+          });
+          if (response.ok) {
+            const data = await response.json();
+            if (data.success) {
+              return { tenantId, modules };
+            }
+          }
+        }
+      } catch (err) {
+        console.warn("Backend API superadmin indisponible, tentative Firestore directe:", err);
+      }
+
+      await setDoc(
+        doc(db, `tenants/${tenantId}/publicConfig/main`),
+        { modules },
+        { merge: true }
+      );
       await setDoc(
         doc(db, `tenants/${tenantId}/config/main`),
         { modules },
@@ -239,6 +292,30 @@ export function useToggleTenantSuspension() {
       currentStatus: string;
       currentEndDate?: string;
     }) => {
+      // 1. Tenter via backend Express
+      try {
+        const currentUser = auth.currentUser;
+        if (currentUser) {
+          const token = await currentUser.getIdToken();
+          const response = await fetch("/api/superadmin/suspension", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ tenantId, currentStatus }),
+          });
+          if (response.ok) {
+            const data = await response.json();
+            if (data.success) {
+              return { tenantId, newStatus: data.newStatus };
+            }
+          }
+        }
+      } catch (err) {
+        console.warn("Backend API superadmin indisponible, tentative Firestore directe:", err);
+      }
+
       const isCurrentlySuspended = currentStatus === "suspended";
       const newStatus = isCurrentlySuspended ? "active" : "suspended";
       
@@ -264,3 +341,4 @@ export function useToggleTenantSuspension() {
     },
   });
 }
+

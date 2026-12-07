@@ -10,7 +10,14 @@ export const normalizeRole = (r?: string | null): Role => {
   const clean = r.toLowerCase().trim();
   const map: Record<string, Role> = {
     admin: "admin",
+    administrateur: "admin",
+    "administrateur système": "admin",
+    "administrateur systeme": "admin",
     direction: "direction",
+    "direction générale": "direction",
+    "direction generale": "direction",
+    directeur: "direction",
+    directrice: "direction",
     dircom: "dircom",
     "dir. commerciale": "dircom",
     "dir. commerciale / ventes": "dircom",
@@ -88,7 +95,10 @@ export const useRBAC = () => {
     if (config?.modules?.analyseEcarts) {
       stock.push({ label: "Qualité et Rentabilité", path: "/resto/ecarts" });
     }
-    const financier = [{ label: "Facturation & Caisse", path: "/financier" }];
+    const financier = [
+      { label: "Facturation & Dossiers", path: "/financier" },
+      { label: "Rapports & Statistiques", path: "/financier/rapports" },
+    ];
     const rh = [
       { label: "Personnel & Contrats", path: "/rh?tab=employes" },
       { label: "Planning & Tâches", path: "/rh?tab=planning" },
@@ -103,7 +113,6 @@ export const useRBAC = () => {
     const adminSections = [
       { label: "Hébergement", children: hebergement },
       { label: "Restaurant", children: resto },
-      { label: "Stock", children: stock },
       { label: "Financier", children: financier },
     ];
     if (isRHActive) {
@@ -114,7 +123,6 @@ export const useRBAC = () => {
     const directionSections = [
       { label: "Hébergement", children: hebergement },
       { label: "Restaurant", children: resto },
-      { label: "Stock", children: stock },
       { label: "Financier", children: financier },
     ];
     if (isRHActive) {

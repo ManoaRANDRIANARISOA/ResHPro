@@ -11,15 +11,14 @@ service cloud.firestore {
     // Données du tenant — auth requise + isolation
     match /tenants/{tenantId}/config/{doc} {
       allow read: if request.auth != null 
-        && request.auth.token.tenantId == tenantId;
+        && (request.auth.token.tenantId == tenantId || request.auth.token.superAdmin == true);
       allow write: if request.auth != null 
-        && request.auth.token.tenantId == tenantId
-        && request.auth.token.role == "admin";
+        && ((request.auth.token.tenantId == tenantId && request.auth.token.role == "admin") || request.auth.token.superAdmin == true);
     }
     
     match /tenants/{tenantId}/{collection}/{document=**} {
       allow read, write: if request.auth != null 
-        && request.auth.token.tenantId == tenantId;
+        && (request.auth.token.tenantId == tenantId || request.auth.token.superAdmin == true);
     }
     
     // Super-admin uniquement

@@ -22,9 +22,17 @@ import {
   FormControlLabel,
   Alert,
   Tooltip,
+  TablePagination,
+  InputAdornment,
 } from "@mui/material";
 import TrendingUpIcon from "@mui/icons-material/TrendingUp";
 import CloseIcon from "@mui/icons-material/Close";
+import AccessTimeIcon from "@mui/icons-material/AccessTime";
+import HistoryIcon from "@mui/icons-material/History";
+import SearchIcon from "@mui/icons-material/Search";
+import CalendarMonthIcon from "@mui/icons-material/CalendarMonth";
+import GridViewIcon from "@mui/icons-material/GridView";
+import AddCircleOutlineIcon from "@mui/icons-material/AddCircleOutline";
 import {
   addDays,
   format,
@@ -37,6 +45,7 @@ import {
   isBefore,
   isAfter,
   isSameDay,
+  startOfDay,
 } from "date-fns";
 import { fr } from "date-fns/locale";
 import { useMemo, useState, useEffect, Fragment, useRef } from "react";
@@ -77,9 +86,20 @@ import {
   Stay,
   getReservationStays,
   isProformaDocument,
+  isReservationUninvoiced,
 } from "@shared/api";
+import {
+  toHotelYMD,
+  toHotelStorageISO,
+  formatHotelDate,
+  formatHotelDateShort,
+  addDaysToYMD,
+  parseHotelYMDToNoon,
+  diffNightsYMD,
+} from "@shared/hotelDates";
 import { DEFAULT_HEBERGEMENT_TAXES, HebergementTaxe } from "@shared/tenant";
 import { RoomCalendar } from "@/components/RoomCalendar";
+import { RoomRackOverview } from "@/components/hebergement/RoomRackOverview";
 import { exportToCSV, exportToPDF } from "@/lib/export";
 import { useSearchParams, useNavigate } from "react-router-dom";
 
@@ -134,6 +154,35 @@ function Legend({ color, label }: { color: string; label: string }) {
   );
 }
 
+/**
+ * Fusionne les segments consécutifs d'une même chambre pour un affichage limpide et concis.
+ */
+function consolidateRoomStays(stays: Stay[]): Stay[] {
+  if (!stays || stays.length <= 1) return stays || [];
+
+  const sorted = [...stays].sort((a, b) => {
+    if (a.chambreId !== b.chambreId) return a.chambreId.localeCompare(b.chambreId);
+    return toHotelYMD(a.dateDebut).localeCompare(toHotelYMD(b.dateDebut));
+  });
+
+  const merged: Stay[] = [];
+  for (const s of sorted) {
+    const last = merged[merged.length - 1];
+    if (
+      last &&
+      last.chambreId === s.chambreId &&
+      toHotelYMD(last.dateFin) === toHotelYMD(s.dateDebut)
+    ) {
+      last.dateFin = s.dateFin;
+      last.nuits = diffNightsYMD(toHotelYMD(last.dateDebut), toHotelYMD(last.dateFin));
+    } else {
+      merged.push({ ...s });
+    }
+  }
+
+  return merged;
+}
+
 export default function GestionChambres() {
   const { data: list } = useHebergementReservations();
   const { data: factures } = useFactures();
@@ -151,15 +200,55 @@ export default function GestionChambres() {
   const { user } = useAuth();
   const userEmail = (user?.email || "").toLowerCase();
   const [open, setOpen] = useState<Reservation | null>(null);
+  const [hoveredReservationId, setHoveredReservationId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [calendarDisplayMode, setCalendarDisplayMode] = useState<"timeline" | "rack">(() => {
+    try {
+      return (localStorage.getItem("reshpro_hebergement_view_mode") as "timeline" | "rack") || "timeline";
+    } catch {
+      return "timeline";
+    }
+  });
+  const [preselectedRoomId, setPreselectedRoomId] = useState<string | undefined>();
+  const [preselectedDate, setPreselectedDate] = useState<Date | undefined>();
+
+  const handleSetDisplayMode = (mode: "timeline" | "rack") => {
+    setCalendarDisplayMode(mode);
+    try {
+      localStorage.setItem("reshpro_hebergement_view_mode", mode);
+    } catch {}
+  };
+
+  const handleNewReservationForRoom = (chambreId: string, date: Date) => {
+    setPreselectedRoomId(chambreId);
+    setPreselectedDate(date);
+    setCreateModalOpen(true);
+  };
+
   const { publicConfig, tenantId } = useTenant();
   const navigate = useNavigate();
   const [view, setView] = useState<View>("month");
   const [dateRef, setDateRef] = useState<Date>(startOfMonth(new Date()));
   const [searchParams] = useSearchParams();
-  const [maintRoomId, setMaintRoomId] = useState<string>("");
-  const [maintStart, setMaintStart] = useState<string>("");
-  const [maintEnd, setMaintEnd] = useState<string>("");
+
+  // Navigation intelligente du calendrier pour centrer la réservation ciblée
+  const handleOpenReservation = (r: Reservation) => {
+    if (r.dateDebut) {
+      const resDate = parseHotelYMDToNoon(toHotelYMD(r.dateDebut));
+      let isOutOfView = false;
+      if (view === "month") {
+        isOutOfView = isBefore(resDate, startOfMonth(dateRef)) || isAfter(resDate, endOfMonth(dateRef));
+      } else if (view === "week") {
+        isOutOfView = isBefore(resDate, startOfWeek(dateRef, { weekStartsOn: 1 })) || isAfter(resDate, endOfWeek(dateRef, { weekStartsOn: 1 }));
+      } else {
+        isOutOfView = !isSameDay(resDate, dateRef);
+      }
+      if (isOutOfView) {
+        setDateRef(resDate);
+      }
+    }
+    setOpen(r);
+  };
 
   const rooms = useMemo(() => sortChambres(rawRooms || []), [rawRooms]);
 
@@ -169,15 +258,6 @@ export default function GestionChambres() {
       setCreateModalOpen(true);
     }
   }, [searchParams]);
-
-  useEffect(() => {
-    const rid = rooms?.[0]?.id || "";
-    setMaintRoomId((v) => v || rid);
-    const s = format(dateRef, "yyyy-MM-dd");
-    const e = format(addDays(dateRef, 1), "yyyy-MM-dd");
-    setMaintStart((v) => v || s);
-    setMaintEnd((v) => v || e);
-  }, [rooms, dateRef]);
 
   function deriveReservationStatus(r: Reservation) {
     const now = new Date();
@@ -255,8 +335,77 @@ export default function GestionChambres() {
     return ids.join(", ") || "-";
   }
 
+  // Gestion de la liste des réservations (Filtrage Actuel / Non facturées / Passé, Recherche et Pagination)
+  const [listTab, setListTab] = useState<"upcoming" | "unbilled" | "past" | "all">("upcoming");
+  const [listPage, setListPage] = useState(0);
+  const [listRowsPerPage, setListRowsPerPage] = useState(10);
+  const [listSearch, setListSearch] = useState("");
+
+  const { upcomingList, unbilledList, pastList, filteredList } = useMemo(() => {
+    const all = list || [];
+    const today = startOfDay(new Date());
+
+    const isUpcoming = (r: Reservation) => {
+      const dEnd = new Date(r.dateFin || r.dateDebut);
+      const st = deriveReservationStatus(r);
+      return dEnd >= today && st !== "annulee" && st !== "terminee";
+    };
+
+    const isUnbilled = (r: Reservation) => isReservationUninvoiced(r, factures || []);
+
+    const upcoming = all
+      .filter(isUpcoming)
+      .sort((a, b) => new Date(a.dateDebut).getTime() - new Date(b.dateDebut).getTime());
+
+    const unbilled = all
+      .filter(isUnbilled)
+      .sort((a, b) => new Date(b.dateDebut).getTime() - new Date(a.dateDebut).getTime());
+
+    const past = all
+      .filter((r) => !isUpcoming(r))
+      .sort((a, b) => new Date(b.dateDebut).getTime() - new Date(a.dateDebut).getTime());
+
+    let targetBase =
+      listTab === "upcoming"
+        ? upcoming
+        : listTab === "unbilled"
+        ? unbilled
+        : listTab === "past"
+        ? past
+        : all;
+
+    if (listSearch.trim()) {
+      const q = listSearch.trim().toLowerCase();
+      targetBase = targetBase.filter((r) => {
+        const clientNom = clients?.find((c) => c.id === r.clientId)?.nom || (r as any).clientNom || "";
+        const roomsStr = getReservationRooms(r);
+        return (
+          clientNom.toLowerCase().includes(q) ||
+          roomsStr.toLowerCase().includes(q) ||
+          (r.notes || "").toLowerCase().includes(q)
+        );
+      });
+    }
+
+    return {
+      upcomingList: upcoming,
+      unbilledList: unbilled,
+      pastList: past,
+      filteredList: targetBase,
+    };
+  }, [list, factures, listTab, listSearch, clients, rooms]);
+
+  const paginatedList = useMemo(() => {
+    const start = listPage * listRowsPerPage;
+    return filteredList.slice(start, start + listRowsPerPage);
+  }, [filteredList, listPage, listRowsPerPage]);
+
+  useEffect(() => {
+    setListPage(0);
+  }, [listTab, listSearch]);
+
   function handleExportReservations() {
-    const exportData = (list || []).map((r) => ({
+    const exportData = filteredList.map((r) => ({
       Client: clients?.find((c) => c.id === r.clientId)?.nom || r.clientId,
       Arrivée: format(new Date(r.dateDebut), "dd/MM/yyyy"),
       Départ: r.dateFin ? format(new Date(r.dateFin), "dd/MM/yyyy") : "-",
@@ -265,11 +414,11 @@ export default function GestionChambres() {
       Personnes: r.nbPersonnes || "-",
     }));
 
-    exportToCSV(exportData, "reservations_hebergement");
+    exportToCSV(exportData, `reservations_hebergement_${listTab}`);
   }
 
   function handleExportPDF() {
-    const exportData = (list || []).map((r) => ({
+    const exportData = filteredList.map((r) => ({
       Client: clients?.find((c) => c.id === r.clientId)?.nom || r.clientId,
       Arrivée: format(new Date(r.dateDebut), "dd/MM/yyyy"),
       Départ: r.dateFin ? format(new Date(r.dateFin), "dd/MM/yyyy") : "-",
@@ -278,7 +427,7 @@ export default function GestionChambres() {
       Personnes: r.nbPersonnes || "-",
     }));
 
-    exportToPDF("Liste des réservations - Hébergement", exportData, "reservations_hebergement", publicConfig?.nom);
+    exportToPDF("Liste des réservations - Hébergement", exportData, `reservations_hebergement_${listTab}`, publicConfig?.nom);
   }
 
   return (
@@ -319,7 +468,72 @@ export default function GestionChambres() {
         </Grid>
       </Grid>
 
-      {/* Calendrier */}
+      {/* SÉLECTEUR DE MODE DE VUE : PLANNING CHRONOLOGIQUE vs RACK 1 ÉCRAN */}
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        spacing={1.5}
+        alignItems={{ xs: "stretch", sm: "center" }}
+        justifyContent="space-between"
+        sx={{ mb: 2 }}
+      >
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Button
+            variant={calendarDisplayMode === "timeline" ? "contained" : "outlined"}
+            size="small"
+            startIcon={<CalendarMonthIcon fontSize="small" />}
+            onClick={() => handleSetDisplayMode("timeline")}
+            sx={{
+              borderRadius: 2,
+              fontWeight: 800,
+              textTransform: "none",
+              fontSize: "0.82rem",
+              px: 1.8,
+              py: 0.6,
+            }}
+          >
+            Planning Chronologique
+          </Button>
+          <Button
+            variant={calendarDisplayMode === "rack" ? "contained" : "outlined"}
+            size="small"
+            startIcon={<GridViewIcon fontSize="small" />}
+            onClick={() => handleSetDisplayMode("rack")}
+            sx={{
+              borderRadius: 2,
+              fontWeight: 800,
+              textTransform: "none",
+              fontSize: "0.82rem",
+              px: 1.8,
+              py: 0.6,
+            }}
+          >
+            Vue d'ensemble (Rack 1 Écran)
+          </Button>
+        </Stack>
+
+        <Button
+          variant="contained"
+          size="small"
+          startIcon={<AddCircleOutlineIcon fontSize="small" />}
+          onClick={() => {
+            setPreselectedRoomId(undefined);
+            setPreselectedDate(undefined);
+            setCreateModalOpen(true);
+          }}
+          sx={{
+            borderRadius: 2,
+            fontWeight: 800,
+            textTransform: "none",
+            fontSize: "0.82rem",
+            px: 2,
+          }}
+        >
+          Nouvelle réservation
+        </Button>
+      </Stack>
+
+      {/* Calendrier ou Rack selon le mode actif */}
+      {calendarDisplayMode === "timeline" ? (
       <Grid container spacing={2}>
         <Grid item xs={12}>
           <Paper sx={{ p: 2 }}>
@@ -382,9 +596,10 @@ export default function GestionChambres() {
               reservations={list || []}
               chambres={rooms || []}
               maintenance={maintenance || []}
-              onSelectReservation={(r) => setOpen(r)}
+              highlightedReservationId={hoveredReservationId || open?.id || null}
+              onSelectReservation={(r) => handleOpenReservation(r)}
               onCellClick={(_chambreId, _date, r) => {
-                if (r) setOpen(r);
+                if (r) handleOpenReservation(r);
               }}
             />
             <Stack direction="row" spacing={2} sx={{ mt: 2, pt: 2, borderTop: "1px solid", borderColor: "divider" }} flexWrap="wrap" rowGap={1}>
@@ -396,7 +611,25 @@ export default function GestionChambres() {
             </Stack>
           </Paper>
         </Grid>
+      </Grid>
+      ) : (
+        <Grid container spacing={2}>
+          <Grid item xs={12}>
+            <RoomRackOverview
+              chambres={rooms || []}
+              reservations={list || []}
+              clients={clients || []}
+              factures={factures || []}
+              maintenance={maintenance || []}
+              onSelectReservation={(r) => handleOpenReservation(r)}
+              onNewReservationForRoom={handleNewReservationForRoom}
+              isDircom={isDircom}
+            />
+          </Grid>
+        </Grid>
+      )}
 
+      <Grid container spacing={2} sx={{ mt: 1 }}>
         <Grid item xs={12}>
           <Paper sx={{ p: 2 }}>
             <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
@@ -417,75 +650,82 @@ export default function GestionChambres() {
                 </Button>
               </Stack>
             </Stack>
-            {!isDircom && (
-              <Paper sx={{ p: 1, mb: 1 }}>
-                <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ xs: "stretch", md: "center" }}>
-                  <Typography variant="body2" color="text.secondary">
-                    Hors service (période)
-                  </Typography>
-                  <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                    <Select
-                      size="small"
-                      value={maintRoomId}
-                      onChange={(e) => setMaintRoomId(e.target.value)}
-                      sx={{ minWidth: 160 }}
-                    >
-                      {(rooms || []).map((r) => (
-                        <MenuItem key={r.id} value={r.id}>
-                          {r.numero}
-                        </MenuItem>
-                      ))}
-                    </Select>
-                    <TextField
-                      size="small"
-                      type="date"
-                      label="Début"
-                      value={maintStart}
-                      onChange={(e) => setMaintStart(e.target.value)}
-                      sx={{ minWidth: 160 }}
-                    />
-                    <TextField
-                      size="small"
-                      type="date"
-                      label="Fin"
-                      value={maintEnd}
-                      onChange={(e) => setMaintEnd(e.target.value)}
-                      sx={{ minWidth: 160 }}
-                    />
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      onClick={() => {
-                        if (!maintRoomId || !maintStart || !maintEnd) return;
-                        const maintToDelete = (maintenance || []).find(
-                          (m) =>
-                            m.chambreId === maintRoomId &&
-                            (m.dateDebut === maintStart || (m as any).start === maintStart) &&
-                            (m.dateFin === maintEnd || (m as any).end === maintEnd)
-                        );
-                        if (maintToDelete) {
-                          removeMaint.mutate(maintToDelete.id, {
-                            onSuccess: () => updateRoom.mutate({ id: maintRoomId, statut: "libre" } as any),
-                          });
-                        }
-                      }}
-                    >
-                      Réactiver
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="text"
-                      onClick={() => {
-                        if (!maintRoomId || !maintStart || !maintEnd) return;
-                        addMaint.mutate({ chambreId: maintRoomId, dateDebut: maintStart, dateFin: maintEnd });
-                      }}
-                    >
-                      Marquer HS
-                    </Button>
-                  </Box>
-                </Stack>
-              </Paper>
-            )}
+            {/* Barre d'onglets et recherche pour la liste des réservations */}
+            <Stack
+              direction={{ xs: "column", sm: "row" }}
+              spacing={1.5}
+              alignItems={{ xs: "stretch", sm: "center" }}
+              justifyContent="space-between"
+              sx={{ my: 1.5, flexWrap: "wrap", rowGap: 1 }}
+            >
+              <Stack direction="row" spacing={1} flexWrap="wrap" rowGap={0.8}>
+                <Chip
+                  icon={<AccessTimeIcon sx={{ fontSize: "1.1rem !important" }} />}
+                  label={`Actuelles & À venir (${upcomingList.length})`}
+                  color={listTab === "upcoming" ? "primary" : "default"}
+                  variant={listTab === "upcoming" ? "filled" : "outlined"}
+                  onClick={() => setListTab("upcoming")}
+                  sx={{ fontWeight: 700, cursor: "pointer", py: 0.5, px: 0.5 }}
+                />
+                <Chip
+                  label={`⚠️ Non facturées (${unbilledList.length})`}
+                  color={listTab === "unbilled" ? "warning" : "default"}
+                  variant={listTab === "unbilled" ? "filled" : "outlined"}
+                  onClick={() => setListTab("unbilled")}
+                  sx={{
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    py: 0.5,
+                    px: 0.5,
+                    ...(listTab !== "unbilled" && unbilledList.length > 0
+                      ? { bgcolor: "#fef3c7", color: "#92400e", borderColor: "#fde68a" }
+                      : {}),
+                  }}
+                />
+                <Chip
+                  icon={<HistoryIcon sx={{ fontSize: "1.1rem !important" }} />}
+                  label={`Historique passé (${pastList.length})`}
+                  color={listTab === "past" ? "secondary" : "default"}
+                  variant={listTab === "past" ? "filled" : "outlined"}
+                  onClick={() => setListTab("past")}
+                  sx={{ fontWeight: 700, cursor: "pointer", py: 0.5, px: 0.5 }}
+                />
+                <Chip
+                  label={`Toutes (${(list || []).length})`}
+                  color={listTab === "all" ? "default" : "default"}
+                  variant={listTab === "all" ? "filled" : "outlined"}
+                  onClick={() => setListTab("all")}
+                  sx={{
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    bgcolor: listTab === "all" ? "action.selected" : "transparent",
+                  }}
+                />
+              </Stack>
+
+              <TextField
+                size="small"
+                placeholder="Rechercher client, chambre..."
+                value={listSearch}
+                onChange={(e) => setListSearch(e.target.value)}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon fontSize="small" color="action" />
+                    </InputAdornment>
+                  ),
+                  endAdornment: listSearch ? (
+                    <InputAdornment position="end">
+                      <IconButton size="small" onClick={() => setListSearch("")}>
+                        <CloseIcon fontSize="small" />
+                      </IconButton>
+                    </InputAdornment>
+                  ) : null,
+                }}
+                sx={{ minWidth: { xs: "100%", sm: 260 } }}
+              />
+            </Stack>
+
             <Box sx={{ overflowX: "auto", width: "100%", pb: 1 }}>
               <Box sx={{ minWidth: 920 }}>
                 <Box
@@ -506,240 +746,357 @@ export default function GestionChambres() {
                   <Box sx={{ px: 0.5 }}>Statut</Box>
                   <Box>Actions</Box>
                 </Box>
-                {(list || []).map((r) => {
-                  const allF = (factures || []).filter((x) => x.reservationId === r.id && x.source === "Hebergement");
-                  const f = allF.find((x) => !isProformaDocument(x) && x.statut !== "annulee") || allF.find((x) => x.statut !== "annulee") || allF[0];
-                  const stays = getReservationStays(r);
-                  const isMultiStay = stays.length > 1;
-                  const accompteVal = Number(f?.accompte || (r as any).accompte || 0);
-                  const methodeAccompte = f?.methodePaiementAccompte || (r as any).methodePaiementAccompte || "especes";
-                  const estimatedStayCost = stays.reduce((sum, st) => {
-                    const ch = (rooms || []).find((c) => c.id === st.chambreId);
-                    const s = new Date(st.dateDebut);
-                    const e = st.dateFin ? new Date(st.dateFin) : addDays(s, 1);
-                    const nuits = Math.max(1, eachDayOfInterval({ start: s, end: addDays(e, -1) }).length);
-                    return sum + (ch?.tarif_base || 0) * nuits;
-                  }, 0);
-                  
-                  // Détection stricte : appartient à la commerciale connectée UNIQUEMENT si createdBy correspond
-                  const isMyReservation = Boolean(
-                    userEmail && r.createdBy && r.createdBy.toLowerCase() === userEmail.toLowerCase()
-                  );
-                  const isOtherStaffReservation = Boolean(isDircom && !isMyReservation);
+                {paginatedList.length === 0 ? (
+                  <Box sx={{ py: 6, px: 2, textAlign: "center" }}>
+                    <Typography variant="body1" color="text.secondary" fontWeight={600} gutterBottom>
+                      {listSearch
+                        ? "Aucune réservation ne correspond à votre recherche."
+                        : listTab === "upcoming"
+                        ? "Aucune réservation en cours ou future."
+                        : "Aucune réservation trouvée dans cette catégorie."}
+                    </Typography>
+                    {listTab === "upcoming" && pastList.length > 0 && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<HistoryIcon />}
+                        sx={{ mt: 1 }}
+                        onClick={() => setListTab("past")}
+                      >
+                        Consulter les réservations passées ({pastList.length})
+                      </Button>
+                    )}
+                  </Box>
+                ) : (
+                  paginatedList.map((r) => {
+                    const allF = (factures || []).filter((x) => x.reservationId === r.id && x.source === "Hebergement");
+                    const f = allF.find((x) => !isProformaDocument(x) && x.statut !== "annulee") || allF.find((x) => x.statut !== "annulee") || allF[0];
+                    const stays = getReservationStays(r);
+                    const consolidatedStays = consolidateRoomStays(stays);
+                    const firstDeb = stays[0]?.dateDebut ? toHotelYMD(stays[0].dateDebut) : toHotelYMD(r.dateDebut);
+                    const firstFin = stays[0]?.dateFin ? toHotelYMD(stays[0].dateFin) : toHotelYMD(r.dateFin);
+                    const hasMultipleStays = stays.length > 1;
 
-                  const clientNom =
-                    clients?.find((c) => c.id === r.clientId)?.nom ??
-                    (r as any).clientNom ??
-                    r.clientId ??
-                    "Client";
+                    // Dates différentes entre chambres ?
+                    const hasDifferentDates = hasMultipleStays && stays.some(
+                      (s) => toHotelYMD(s.dateDebut) !== firstDeb || toHotelYMD(s.dateFin) !== firstFin
+                    );
 
-                  return (
-                    <Box
-                      key={r.id}
-                      sx={{
-                        display: "grid",
-                        gridTemplateColumns: "1.25fr 115px 115px 145px 165px 125px 175px",
-                        px: 1.5,
-                        py: 1.2,
-                        alignItems: "center",
-                        borderTop: "1px solid",
-                        borderColor: "divider",
-                        cursor: "pointer",
-                        "&:hover": { bgcolor: "action.hover" },
-                      }}
-                      onClick={() => setOpen(r)}
-                    >
-                      <Box>
-                        <Typography variant="body2" fontWeight={700} sx={{ color: isOtherStaffReservation ? "text.secondary" : "inherit" }}>
-                          {clientNom}
-                        </Typography>
-                        {isMultiStay && (
-                          <Chip
-                            size="small"
-                            label={`${stays.length} séjours distincts`}
-                            color={isOtherStaffReservation ? "default" : "primary"}
-                            sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700, mt: 0.3 }}
-                          />
-                        )}
-                      </Box>
-                      <Box>
-                        <Typography variant="body2" fontWeight={600}>
-                          {format(new Date(r.dateDebut), "dd/MM/yyyy")}
-                        </Typography>
-                        {isMultiStay && (
-                          <Typography variant="caption" color="text.secondary" display="block">
-                            (1er séjour)
+                    // Plusieurs segments sur une même chambre (séjour discontinu) ?
+                    const roomCounts = stays.reduce((acc, s) => {
+                      acc[s.chambreId] = (acc[s.chambreId] || 0) + 1;
+                      return acc;
+                    }, {} as Record<string, number>);
+                    const hasDiscontinuousRoom = Object.values(roomCounts).some((c) => c > 1);
+
+                    // Distinction stricte UX : séjour véritablement décalé/discontinu vs groupe homogène
+                    const isStaggeredOrDiscontinuous = hasDifferentDates || hasDiscontinuousRoom;
+                    const isHomogeneousGroup = hasMultipleStays && !isStaggeredOrDiscontinuous;
+
+                    const startYMD = toHotelYMD(r.dateDebut);
+                    const endYMD = toHotelYMD(r.dateFin);
+                    const calculatedNights = diffNightsYMD(startYMD, endYMD);
+                    const nightsText = `${calculatedNights} ${calculatedNights > 1 ? "nuits" : "nuit"}`;
+
+                    const accompteVal = Number(f?.accompte || (r as any).accompte || 0);
+                    const methodeAccompte = f?.methodePaiementAccompte || (r as any).methodePaiementAccompte || "especes";
+                    const estimatedStayCost = stays.reduce((sum, st) => {
+                      const ch = (rooms || []).find((c) => c.id === st.chambreId);
+                      const s = new Date(st.dateDebut);
+                      const e = st.dateFin ? new Date(st.dateFin) : addDays(s, 1);
+                      const nuits = Math.max(1, eachDayOfInterval({ start: s, end: addDays(e, -1) }).length);
+                      return sum + (ch?.tarif_base || 0) * nuits;
+                    }, 0);
+                    
+                    // Toutes les réservations sont visibles et éditables identiquement sur tous les postes
+                    const isMyReservation = true;
+                    const isOtherStaffReservation = false;
+
+                    const clientNom =
+                      clients?.find((c) => c.id === r.clientId)?.nom ??
+                      (r as any).clientNom ??
+                      r.clientId ??
+                      "Client";
+
+                    return (
+                      <Box
+                        key={r.id}
+                        sx={{
+                          display: "grid",
+                          gridTemplateColumns: "1.25fr 115px 115px 145px 165px 125px 175px",
+                          px: 1.5,
+                          py: 1.2,
+                          alignItems: "center",
+                          borderTop: "1px solid",
+                          borderColor: "divider",
+                          cursor: "pointer",
+                          bgcolor: hoveredReservationId === r.id ? "action.hover" : "transparent",
+                          "&:hover": { bgcolor: "action.hover" },
+                          transition: "background-color 0.15s ease",
+                        }}
+                        onMouseEnter={() => setHoveredReservationId(r.id)}
+                        onMouseLeave={() => setHoveredReservationId(null)}
+                        onClick={() => handleOpenReservation(r)}
+                      >
+                        <Box>
+                          <Typography variant="body2" fontWeight={700}>
+                            {clientNom}
                           </Typography>
-                        )}
-                      </Box>
-                      <Box>
-                        <Typography variant="body2" fontWeight={600}>
-                          {r.dateFin ? format(new Date(r.dateFin), "dd/MM/yyyy") : "-"}
-                        </Typography>
-                        {isMultiStay && (
-                          <Typography variant="caption" color="text.secondary" display="block">
-                            (Dernier départ)
+                          {isStaggeredOrDiscontinuous ? (
+                            <Chip
+                              size="small"
+                              label={`${stays.length} séjours distincts`}
+                              color="primary"
+                              sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700, mt: 0.3 }}
+                            />
+                          ) : isHomogeneousGroup ? (
+                            <Chip
+                              size="small"
+                              label={`Groupe (${stays.length} ch.)`}
+                              sx={{
+                                height: 18,
+                                fontSize: "0.62rem",
+                                fontWeight: 700,
+                                mt: 0.3,
+                                bgcolor: "#eff6ff",
+                                color: "#1d4ed8",
+                                border: "1px solid #bfdbfe",
+                              }}
+                            />
+                          ) : null}
+                        </Box>
+                        <Box>
+                          <Typography variant="body2" fontWeight={600}>
+                            {formatHotelDate(r.dateDebut)}
                           </Typography>
-                        )}
-                      </Box>
-                      <Box fontWeight={600} color={isOtherStaffReservation ? "text.secondary" : "primary.main"}>
-                        {getReservationRooms(r)}
-                        {isMultiStay && (
-                          <Box sx={{ fontSize: "0.68rem", color: "text.secondary", mt: 0.3 }}>
-                            {stays.map((s, idx) => {
-                              const ch = rooms?.find((c) => c.id === s.chambreId);
-                              const chNum = ch?.numero || s.chambreId;
-                              const dDeb = format(new Date(s.dateDebut), "dd/MM");
-                              const dFin = s.dateFin ? format(new Date(s.dateFin), "dd/MM") : "";
-                              return (
-                                <div key={s.id || idx}>
-                                  • {chNum} : {dDeb} → {dFin} ({s.nuits || 1}n)
-                                </div>
-                              );
-                            })}
-                          </Box>
-                        )}
-                      </Box>
-                      <Box onClick={(e) => e.stopPropagation()}>
-                        {f ? (
-                          <Box>
-                            {isOtherStaffReservation ? (
-                              <Typography variant="body2" fontWeight={800} sx={{ fontSize: "0.88rem", color: "#1e293b" }}>
-                                {f.totalTTC.toLocaleString("fr-FR")} Ar
+                          {isStaggeredOrDiscontinuous && (
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              (1er séjour)
+                            </Typography>
+                          )}
+                        </Box>
+                        <Box>
+                          <Typography variant="body2" fontWeight={600}>
+                            {r.dateFin ? formatHotelDate(r.dateFin) : "-"}
+                          </Typography>
+                          {isStaggeredOrDiscontinuous ? (
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              (Dernier départ)
+                            </Typography>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", fontWeight: 600 }}>
+                              ({nightsText})
+                            </Typography>
+                          )}
+                        </Box>
+                        <Box fontWeight={600} color="primary.main">
+                          {getReservationRooms(r)}
+                          {isStaggeredOrDiscontinuous && (
+                            <Box sx={{ fontSize: "0.68rem", color: "text.secondary", mt: 0.3 }}>
+                              {consolidatedStays.map((s, idx) => {
+                                const ch = rooms?.find((c) => c.id === s.chambreId);
+                                const chNum = ch?.numero || s.chambreId;
+                                const dDeb = formatHotelDateShort(s.dateDebut);
+                                const dFin = s.dateFin ? formatHotelDateShort(s.dateFin) : "";
+                                const nights = s.nuits || diffNightsYMD(toHotelYMD(s.dateDebut), toHotelYMD(s.dateFin));
+                                const nightsBadge = nights > 1 ? ` (${nights}n)` : "";
+                                return (
+                                  <div key={s.id || idx}>
+                                    • {chNum} : {dDeb} → {dFin}{nightsBadge}
+                                  </div>
+                                );
+                              })}
+                            </Box>
+                          )}
+                        </Box>
+                        <Box onClick={(e) => e.stopPropagation()}>
+                          {f ? (
+                            <Box>
+                              {isOtherStaffReservation ? (
+                                <Typography variant="body2" fontWeight={800} sx={{ fontSize: "0.88rem", color: "#1e293b" }}>
+                                  {f.totalTTC.toLocaleString("fr-FR")} Ar
+                                </Typography>
+                              ) : (
+                                <Button
+                                  size="small"
+                                  variant="text"
+                                  sx={{ fontWeight: 800, p: 0, minWidth: 0, textTransform: "none", fontSize: "0.88rem" }}
+                                  onClick={() => navigate(`/${tenantId}/financier?factureId=${f.id}`)}
+                                >
+                                  {f.totalTTC.toLocaleString("fr-FR")} Ar
+                                </Button>
+                              )}
+                              {accompteVal > 0 && (
+                                <Box sx={{ mt: 0.2 }}>
+                                  <Chip
+                                    size="small"
+                                    label={`Acompte: ${accompteVal.toLocaleString("fr-FR")} Ar`}
+                                    sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700, bgcolor: "#dcfce7", color: "#166534" }}
+                                  />
+                                  <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", mt: 0.1 }}>
+                                    Reste: {Math.max(0, f.totalTTC - accompteVal).toLocaleString("fr-FR")} Ar
+                                  </Typography>
+                                </Box>
+                              )}
+                            </Box>
+                          ) : estimatedStayCost > 0 ? (
+                            <Box>
+                              <Typography variant="body2" fontWeight={700} sx={{ fontSize: "0.85rem", color: "#334155" }}>
+                                {estimatedStayCost.toLocaleString("fr-FR")} Ar
                               </Typography>
-                            ) : (
-                              <Button
+                              {accompteVal > 0 ? (
+                                <Box sx={{ mt: 0.2 }}>
+                                  <Chip
+                                    size="small"
+                                    label={`Acompte: ${accompteVal.toLocaleString("fr-FR")} Ar`}
+                                    sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700, bgcolor: "#dcfce7", color: "#166534" }}
+                                  />
+                                  <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", mt: 0.1 }}>
+                                    Reste: {Math.max(0, estimatedStayCost - accompteVal).toLocaleString("fr-FR")} Ar
+                                  </Typography>
+                                </Box>
+                              ) : (
+                                <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.65rem" }}>
+                                  (Non facturée)
+                                </Typography>
+                              )}
+                            </Box>
+                          ) : accompteVal > 0 ? (
+                            <Box>
+                              <Chip
                                 size="small"
-                                variant="text"
-                                sx={{ fontWeight: 800, p: 0, minWidth: 0, textTransform: "none", fontSize: "0.88rem" }}
-                                onClick={() => navigate(`/${tenantId}/financier?factureId=${f.id}`)}
-                              >
-                                {f.totalTTC.toLocaleString("fr-FR")} Ar
-                              </Button>
-                            )}
-                            {accompteVal > 0 && (
-                              <Box sx={{ mt: 0.2 }}>
-                                <Chip
-                                  size="small"
-                                  label={`Acompte: ${accompteVal.toLocaleString("fr-FR")} Ar`}
-                                  sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700, bgcolor: "#dcfce7", color: "#166534" }}
-                                />
-                                <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", mt: 0.1 }}>
-                                  Reste: {Math.max(0, f.totalTTC - accompteVal).toLocaleString("fr-FR")} Ar
-                                </Typography>
-                              </Box>
-                            )}
-                          </Box>
-                        ) : estimatedStayCost > 0 ? (
-                          <Box>
-                            <Typography variant="body2" fontWeight={700} sx={{ fontSize: "0.85rem", color: "#334155" }}>
-                              {estimatedStayCost.toLocaleString("fr-FR")} Ar
-                            </Typography>
-                            {accompteVal > 0 ? (
-                              <Box sx={{ mt: 0.2 }}>
-                                <Chip
-                                  size="small"
-                                  label={`Acompte: ${accompteVal.toLocaleString("fr-FR")} Ar`}
-                                  sx={{ height: 18, fontSize: "0.62rem", fontWeight: 700, bgcolor: "#dcfce7", color: "#166534" }}
-                                />
-                                <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", mt: 0.1 }}>
-                                  Reste: {Math.max(0, estimatedStayCost - accompteVal).toLocaleString("fr-FR")} Ar
-                                </Typography>
-                              </Box>
-                            ) : (
-                              <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.65rem" }}>
-                                (Non facturée)
+                                label={`Acompte: ${accompteVal.toLocaleString("fr-FR")} Ar`}
+                                sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, bgcolor: "#dcfce7", color: "#166534" }}
+                              />
+                              <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", mt: 0.2 }}>
+                                ({methodeAccompte === "mobile_money" ? "Mobile Money" : methodeAccompte === "virement" ? "Virement" : methodeAccompte === "carte" ? "Carte" : "Espèces"})
                               </Typography>
-                            )}
-                          </Box>
-                        ) : accompteVal > 0 ? (
-                          <Box>
-                            <Chip
-                              size="small"
-                              label={`Acompte: ${accompteVal.toLocaleString("fr-FR")} Ar`}
-                              sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700, bgcolor: "#dcfce7", color: "#166534" }}
-                            />
-                            <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem", mt: 0.2 }}>
-                              ({methodeAccompte === "mobile_money" ? "Mobile Money" : methodeAccompte === "virement" ? "Virement" : methodeAccompte === "carte" ? "Carte" : "Espèces"})
-                            </Typography>
-                          </Box>
-                        ) : (
-                          <Chip size="small" label="—" variant="outlined" />
-                        )}
-                      </Box>
-                      <Box>
-                        {(() => {
-                          const st = deriveReservationStatus(r);
-                          const labelMap: Record<string, string> = {
-                            en_attente: "En attente / Devis",
-                            confirmee: "Confirmée",
-                            arrivee: "Occupée",
-                            terminee: "Terminée",
-                            annulee: "Annulée",
-                          };
-                          const colorMap: Record<string, "warning" | "success" | "error" | "default"> = {
-                            en_attente: "warning",
-                            confirmee: "success",
-                            arrivee: "error",
-                            terminee: "default",
-                            annulee: "default",
-                          };
-                          return (
-                            <Chip
-                              size="small"
-                              label={labelMap[st] || st}
-                              color={colorMap[st] || "default"}
-                              variant={st === "en_attente" ? "filled" : "outlined"}
-                              sx={st === "en_attente" ? { bgcolor: "#fef3c7", color: "#92400e", fontWeight: 700 } : undefined}
-                            />
-                          );
-                        })()}
-                      </Box>
-                      <Box sx={{ display: "flex", gap: 0.8, alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
-                        <Button size="small" variant="outlined" onClick={() => setOpen(r)}>
-                          {isOtherStaffReservation ? "Consulter" : "Voir / Gérer"}
-                        </Button>
-                        {!isOtherStaffReservation && (!f || f.statut === "annulee" || isProformaDocument(f)) && (
-                          <Button
-                            size="small"
-                            variant="contained"
-                            color={isProformaDocument(f) ? "warning" : "primary"}
-                            disabled={generateInvoiceMutation.isPending}
-                            onClick={() => {
-                              generateInvoiceMutation.mutate(
-                                { reservation: r, typeDocument: "facture" },
-                                {
-                                  onSuccess: (newDoc: any) => {
-                                    if (newDoc?.id) {
-                                      navigate(`/${tenantId}/financier?factureId=${newDoc.id}`);
-                                    }
-                                  },
-                                  onError: (err) => {
-                                    console.error("Facturation error:", err);
-                                    alert("Erreur lors de la génération de la facture.");
-                                  },
-                                }
-                              );
-                            }}
-                          >
-                            {isProformaDocument(f) ? "Valider Facture" : "Facturer"}
+                            </Box>
+                          ) : (
+                            <Chip size="small" label="—" variant="outlined" />
+                          )}
+                        </Box>
+                        <Box>
+                          {(() => {
+                            const st = deriveReservationStatus(r);
+                            const labelMap: Record<string, string> = {
+                              en_attente: "En attente / Devis",
+                              confirmee: "Confirmée",
+                              arrivee: "Occupée",
+                              terminee: "Terminée",
+                              annulee: "Annulée",
+                            };
+                            const colorMap: Record<string, "warning" | "success" | "error" | "default"> = {
+                              en_attente: "warning",
+                              confirmee: "success",
+                              arrivee: "error",
+                              terminee: "default",
+                              annulee: "default",
+                            };
+                            return (
+                              <Chip
+                                size="small"
+                                label={labelMap[st] || st}
+                                color={colorMap[st] || "default"}
+                                variant={st === "en_attente" ? "filled" : "outlined"}
+                                sx={st === "en_attente" ? { bgcolor: "#fef3c7", color: "#92400e", fontWeight: 700 } : undefined}
+                              />
+                            );
+                          })()}
+                        </Box>
+                        <Box sx={{ display: "flex", gap: 0.8, alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
+                          <Button size="small" variant="outlined" onClick={() => handleOpenReservation(r)}>
+                            {isOtherStaffReservation ? "Consulter" : "Voir / Gérer"}
                           </Button>
-                        )}
+                          {!isOtherStaffReservation && (!f || f.statut === "annulee" || isProformaDocument(f)) && (
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color={isProformaDocument(f) ? "warning" : "primary"}
+                              disabled={generateInvoiceMutation.isPending}
+                              onClick={() => {
+                                generateInvoiceMutation.mutate(
+                                  { reservation: r, typeDocument: "facture" },
+                                  {
+                                    onSuccess: (newDoc: any) => {
+                                      if (newDoc?.id) {
+                                        navigate(`/${tenantId}/financier?factureId=${newDoc.id}`);
+                                      }
+                                    },
+                                    onError: (err) => {
+                                      console.error("Facturation error:", err);
+                                      alert("Erreur lors de la génération de la facture.");
+                                    },
+                                  }
+                                );
+                              }}
+                            >
+                              {isProformaDocument(f) ? "Valider Facture" : "Facturer"}
+                            </Button>
+                          )}
+                        </Box>
                       </Box>
-                    </Box>
-                  );
-                })}
+                    );
+                  })
+                )}
               </Box>
             </Box>
+
+            {/* Accès rapide bas de liste & Pagination */}
+            <Stack
+              direction={{ xs: "column", sm: "row" }}
+              alignItems="center"
+              justifyContent="space-between"
+              spacing={1}
+              sx={{ pt: 1, borderTop: "1px solid", borderColor: "divider" }}
+            >
+              <Box>
+                {listTab === "upcoming" && pastList.length > 0 && (
+                  <Button
+                    size="small"
+                    variant="text"
+                    startIcon={<HistoryIcon />}
+                    onClick={() => setListTab("past")}
+                    sx={{ textTransform: "none", color: "text.secondary", fontWeight: 600 }}
+                  >
+                    Voir les réservations passées ({pastList.length})
+                  </Button>
+                )}
+                {listTab === "past" && (
+                  <Button
+                    size="small"
+                    variant="text"
+                    startIcon={<AccessTimeIcon />}
+                    onClick={() => setListTab("upcoming")}
+                    sx={{ textTransform: "none", color: "primary.main", fontWeight: 700 }}
+                  >
+                    ← Revenir aux réservations actuelles & à venir ({upcomingList.length})
+                  </Button>
+                )}
+              </Box>
+
+              <TablePagination
+                component="div"
+                count={filteredList.length}
+                page={listPage}
+                onPageChange={(_e, newPage) => setListPage(newPage)}
+                rowsPerPage={listRowsPerPage}
+                onRowsPerPageChange={(e) => {
+                  setListRowsPerPage(parseInt(e.target.value, 10));
+                  setListPage(0);
+                }}
+                rowsPerPageOptions={[5, 10, 20, 50]}
+                labelRowsPerPage="Lignes par page :"
+                labelDisplayedRows={({ from, to, count }) => `${from}–${to} sur ${count !== -1 ? count : `plus de ${to}`}`}
+              />
+            </Stack>
           </Paper>
         </Grid>
       </Grid>
 
       <Dialog open={!!open} onClose={() => setOpen(null)} maxWidth="sm" fullWidth>
         <DialogTitle fontWeight={800}>
-          {open && Boolean(isDircom && (!open.createdBy || open.createdBy.toLowerCase() !== userEmail.toLowerCase()))
-            ? "Détails de la réservation (Consultation — Lecture seule)"
-            : "Détails de la réservation"}
+          Détails de la réservation
         </DialogTitle>
         <DialogContent>
           {!open && <Typography color="text.secondary">Sélectionnez une réservation</Typography>}
@@ -751,7 +1108,7 @@ export default function GestionChambres() {
               maintenance={maintenance || []}
               onClose={() => setOpen(null)}
               onSave={(p) => update.mutate(p as any, { onSuccess: () => setOpen(null) })}
-              isDircom={isDircom}
+              isDircom={false}
               userEmail={userEmail}
             />
           )}
@@ -759,22 +1116,41 @@ export default function GestionChambres() {
       </Dialog>
 
       {/* Modal pour créer une nouvelle réservation */}
-      <Dialog open={createModalOpen} onClose={() => setCreateModalOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog
+        open={createModalOpen}
+        onClose={() => {
+          setCreateModalOpen(false);
+          setPreselectedRoomId(undefined);
+          setPreselectedDate(undefined);
+        }}
+        maxWidth="sm"
+        fullWidth
+      >
         <DialogTitle fontWeight={800}>Nouvelle réservation</DialogTitle>
         <DialogContent>
           <CreateReservationForm
             reservations={list || []}
             rooms={rooms || []}
             maintenance={maintenance || []}
-            onClose={() => setCreateModalOpen(false)}
+            onClose={() => {
+              setCreateModalOpen(false);
+              setPreselectedRoomId(undefined);
+              setPreselectedDate(undefined);
+            }}
             initialClientId={searchParams.get("clientId") || undefined}
+            initialRoomId={preselectedRoomId}
+            initialDate={preselectedDate}
             isDircom={isDircom}
             userEmail={userEmail}
             onCreate={(payload) => {
               create.mutate(
                 { ...payload, ...(isDircom && userEmail ? { createdBy: userEmail } : {}) },
                 {
-                  onSuccess: () => setCreateModalOpen(false),
+                  onSuccess: () => {
+                    setCreateModalOpen(false);
+                    setPreselectedRoomId(undefined);
+                    setPreselectedDate(undefined);
+                  },
                 }
               );
             }}
@@ -833,6 +1209,8 @@ function CreateReservationForm({
   onClose,
   onCreate,
   initialClientId,
+  initialRoomId,
+  initialDate,
   isDircom,
   userEmail,
 }: {
@@ -842,6 +1220,8 @@ function CreateReservationForm({
   onClose: () => void;
   onCreate: (payload: any) => void;
   initialClientId?: string;
+  initialRoomId?: string;
+  initialDate?: Date;
   isDircom?: boolean;
   userEmail?: string;
 }) {
@@ -865,12 +1245,21 @@ function CreateReservationForm({
   const selectedPack = availablePacks.find((p) => p.id === selectedPackId) || availablePacks[0];
 
   const today = new Date();
-  const [modalDateRef, setModalDateRef] = useState<Date>(today);
+  const [modalDateRef, setModalDateRef] = useState<Date>(initialDate || today);
 
   // Gestion indépendante des plages de dates par chambre
   // Multi-séjours : plusieurs plages de dates par chambre
   // Ctrl+Clic = nouveau séjour indépendant pour la même chambre
-  const [selectedRoomsMap, setSelectedRoomsMap] = useState<Record<string, RoomRange[]>>({});
+  const [selectedRoomsMap, setSelectedRoomsMap] = useState<Record<string, RoomRange[]>>(() => {
+    if (initialRoomId) {
+      const dStart = initialDate || today;
+      const dEnd = addDays(dStart, 1);
+      return {
+        [initialRoomId]: [{ start: dStart, end: dEnd }],
+      };
+    }
+    return {};
+  });
   // Index de la plage "en cours d'édition" par chambre (le dernier segment actif)
   const activeSegmentRef = useRef<Record<string, number>>({});
 
@@ -996,7 +1385,12 @@ function CreateReservationForm({
     const ranges = selectedRoomsMap[chambreId];
     if (ranges && ranges.length > 0) {
       const activeIdx = activeSegmentRef.current[chambreId] ?? ranges.length - 1;
-      const matchedIdx = ranges.findIndex((r) => date >= r.start && date < r.end);
+      const dYMD = toHotelYMD(date);
+      const matchedIdx = ranges.findIndex((r) => {
+        const sYMD = toHotelYMD(r.start);
+        const eYMD = toHotelYMD(r.end);
+        return dYMD >= sYMD && dYMD < eYMD;
+      });
       if (matchedIdx !== -1) {
         // Segment actif = vert vif, autres segments = vert foncé
         return matchedIdx === activeIdx ? "#66BB6A" : "#2E7D32";
@@ -1105,16 +1499,16 @@ function CreateReservationForm({
         const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
         details.push({
           chambreId: rId,
-          dateDebut: range.start.toISOString(),
-          dateFin: range.end.toISOString(),
+          dateDebut: toHotelStorageISO(range.start),
+          dateFin: toHotelStorageISO(range.end),
           nuits: nights,
           tarifBase: ch?.tarif_base || 0,
         });
         allStays.push({
           id: `stay_${stayIndex}`,
           chambreId: rId,
-          dateDebut: range.start.toISOString(),
-          dateFin: range.end.toISOString(),
+          dateDebut: toHotelStorageISO(range.start),
+          dateFin: toHotelStorageISO(range.end),
           nuits: nights,
           statut: form.statut,
           nbPersonnes: form.nbPersonnes,
@@ -1137,8 +1531,8 @@ function CreateReservationForm({
       chambreId: roomIds[0] || "",
       chambresDetails: details,
       stays: allStays,
-      dateDebut: globalStart ? globalStart.toISOString() : new Date().toISOString(),
-      dateFin: globalEnd ? globalEnd.toISOString() : addDays(new Date(), 1).toISOString(),
+      dateDebut: globalStart ? toHotelStorageISO(globalStart) : toHotelStorageISO(new Date()),
+      dateFin: globalEnd ? toHotelStorageISO(globalEnd) : toHotelStorageISO(addDays(new Date(), 1)),
       nbPersonnes: form.nbPersonnes,
       statut: finalStatut,
       packId: selectedPack?.id,
@@ -1397,20 +1791,29 @@ function CreateReservationForm({
                   const available = isRoomAvailable(chambre.id, date);
                   const color = getCellColor(chambre.id, date);
                   const isCtrlHint = isSelected && available;
+                  const dYMD = toHotelYMD(date);
+                  const isCurrentStay = !!ranges && ranges.some((r) => {
+                    const sYMD = toHotelYMD(r.start);
+                    const eYMD = toHotelYMD(r.end);
+                    return dYMD >= sYMD && dYMD < eYMD;
+                  });
 
                   return (
                     <Box
                       key={`${chambre.id}-${date.toISOString()}`}
                       onClick={(e) => available && handleCellClick(chambre.id, date, e.ctrlKey || e.metaKey)}
                       title={isCtrlHint ? "Ctrl+Clic pour ajouter un séjour distinct" : undefined}
+                      className={isCurrentStay ? "pulse-modal-stay-cell" : undefined}
                       sx={{
                         height: 32,
                         bgcolor: color,
-                        border: "1px solid",
-                        borderColor: "divider",
+                        border: isCurrentStay ? "2px solid #16a34a" : "1px solid",
+                        borderColor: isCurrentStay ? "#16a34a" : "divider",
                         borderRadius: "4px",
                         cursor: available ? "pointer" : "not-allowed",
                         opacity: available ? 1 : 0.5,
+                        position: isCurrentStay ? "relative" : undefined,
+                        zIndex: isCurrentStay ? 2 : undefined,
                         "&:hover": available ? { opacity: 0.8 } : {},
                       }}
                     />
@@ -1581,8 +1984,8 @@ function CreateReservationForm({
                           )}
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
-                          Du {format(item.start, "dd/MM/yyyy")} au {format(item.end, "dd/MM/yyyy")} ({item.nights} nuit
-                          {item.nights > 1 ? "s" : ""})
+                          Du {format(item.start, "dd/MM/yyyy")} au {format(item.end, "dd/MM/yyyy")}
+                          {item.nights > 1 ? ` (${item.nights} nuits)` : ""}
                         </Typography>
                       </Box>
                       <Stack direction="row" spacing={1} alignItems="center">
@@ -1693,12 +2096,11 @@ function EditReservation({
   userEmail?: string;
 }) {
   const { tenantId, config } = useTenant();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const { data: clients } = useClients();
-  const isMyReservation = Boolean(
-    userEmail && r.createdBy && r.createdBy.toLowerCase() === userEmail.toLowerCase()
-  );
-  const isOtherStaffReservation = Boolean(isDircom && !isMyReservation);
+  const isMyReservation = true;
+  const isOtherStaffReservation = false;
   const visibleClients = useMemo(() => {
     return clients || [];
   }, [clients]);
@@ -1721,14 +2123,17 @@ function EditReservation({
 
   const currentClient = clients?.find((c) => c.id === r.clientId);
 
-  // Initialiser les plages de dates indépendantes pour chaque chambre (multi-séjours)
+  // Initialiser les plages de dates indépendantes pour chaque chambre (multi-séjours) ancrées sur UTC+3
   const [selectedRoomsMap, setSelectedRoomsMap] = useState<Record<string, RoomRange[]>>(() => {
     const map: Record<string, RoomRange[]> = {};
     const stays = getReservationStays(r);
     stays.forEach((st) => {
       if (!map[st.chambreId]) map[st.chambreId] = [];
-      const s = new Date(st.dateDebut);
-      const e = st.dateFin ? new Date(st.dateFin) : addDays(s, 1);
+      const startYMD = toHotelYMD(st.dateDebut);
+      let endYMD = toHotelYMD(st.dateFin);
+      if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
+      const s = parseHotelYMDToNoon(startYMD);
+      const e = parseHotelYMDToNoon(endYMD);
       map[st.chambreId].push({ start: s, end: e });
     });
     // Trier les plages chronologiquement
@@ -1739,7 +2144,7 @@ function EditReservation({
   });
   const activeSegmentRef = useRef<Record<string, number>>({});
 
-  const initialStart = new Date(r.dateDebut);
+  const initialStart = parseHotelYMDToNoon(toHotelYMD(r.dateDebut));
   const [modalDateRef, setModalDateRef] = useState<Date>(initialStart);
 
   const validateProformaMutation = useValidateProforma();
@@ -1761,12 +2166,15 @@ function EditReservation({
 
   function isRoomAvailable(chambreId: string, date: Date) {
     const nextDay = addDays(date, 1);
-    const inMaint = (maintenance || []).some(
-      (m) =>
-        m.chambreId === chambreId &&
-        new Date(m.dateDebut || (m as any).start) < nextDay &&
-        new Date(m.dateFin || (m as any).end) > date
-    );
+    const inMaint = (maintenance || []).some((m: any) => {
+      if (m.chambreId !== chambreId) return false;
+      const startYMD = toHotelYMD(m.dateDebut || m.start);
+      let endYMD = toHotelYMD(m.dateFin || m.end);
+      if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
+      const dateYMD = toHotelYMD(date);
+      const nextDayYMD = toHotelYMD(nextDay);
+      return startYMD < nextDayYMD && endYMD > dateYMD;
+    });
     if (inMaint) return false;
     const hasConflict = reservations.some(
       (rr) => rr.id !== r.id && isRoomReservedDuring(rr, chambreId, date, nextDay)
@@ -1783,12 +2191,20 @@ function EditReservation({
 
     setSelectedRoomsMap((prev) => {
       const ranges = prev[chambreId] || [];
+      const dYMD = toHotelYMD(date);
+
+      const isInRange = (rng: RoomRange) => {
+        const sYMD = toHotelYMD(rng.start);
+        const eYMD = toHotelYMD(rng.end);
+        return dYMD >= sYMD && dYMD < eYMD;
+      };
 
       // --- Ctrl+Clic ou chambre vide : démarre un nouveau segment ---
       if (ctrlKey || ranges.length === 0) {
-        const alreadyInRange = ranges.some((rng) => date >= rng.start && date < rng.end);
-        if (alreadyInRange) return prev;
-        const newRanges = [...ranges, { start: date, end: addDays(date, 1) }];
+        if (ranges.some(isInRange)) return prev;
+        const newStart = parseHotelYMDToNoon(dYMD);
+        const newEnd = parseHotelYMDToNoon(addDaysToYMD(dYMD, 1));
+        const newRanges = [...ranges, { start: newStart, end: newEnd }];
         activeSegmentRef.current[chambreId] = newRanges.length - 1;
         return { ...prev, [chambreId]: newRanges };
       }
@@ -1796,10 +2212,12 @@ function EditReservation({
       // --- Clic normal : édite le segment actif (le dernier sélectionné) ---
       const activeIdx = activeSegmentRef.current[chambreId] ?? ranges.length - 1;
       const current = ranges[activeIdx];
+      const curStartYMD = toHotelYMD(current.start);
+      const curEndYMD = toHotelYMD(current.end);
       const newRanges = [...ranges];
 
-      if (isSameDay(date, current.start)) {
-        const nights = eachDayOfInterval({ start: current.start, end: addDays(current.end, -1) }).length;
+      if (dYMD === curStartYMD) {
+        const nights = diffNightsYMD(curStartYMD, curEndYMD);
         if (nights <= 1 && ranges.length === 1) {
           const next = { ...prev };
           delete next[chambreId];
@@ -1810,25 +2228,30 @@ function EditReservation({
           activeSegmentRef.current[chambreId] = Math.max(0, newRanges.length - 1);
           return { ...prev, [chambreId]: newRanges };
         } else {
-          newRanges[activeIdx] = { start: date, end: addDays(date, 1) };
+          newRanges[activeIdx] = {
+            start: parseHotelYMDToNoon(dYMD),
+            end: parseHotelYMDToNoon(addDaysToYMD(dYMD, 1)),
+          };
           return { ...prev, [chambreId]: newRanges };
         }
       }
 
-      if (date > current.start) {
-        const targetEnd = addDays(date, 1);
+      if (dYMD > curStartYMD) {
+        const targetEndYMD = addDaysToYMD(dYMD, 1);
         const days = eachDayOfInterval({ start: current.start, end: date });
         const allFree = days.every((d) => isRoomAvailable(chambreId, d));
-        const overlapOther = ranges.some((rng, i) => {
-          if (i === activeIdx) return false;
-          return date >= rng.start && date < rng.end;
-        });
+        const overlapOther = ranges.some((rng, i) => i !== activeIdx && isInRange(rng));
         if (allFree && !overlapOther) {
-          newRanges[activeIdx] = { start: current.start, end: targetEnd };
+          newRanges[activeIdx] = {
+            start: current.start,
+            end: parseHotelYMDToNoon(targetEndYMD),
+          };
         } else {
-          const alreadyIn = ranges.some((rng) => date >= rng.start && date < rng.end);
-          if (!alreadyIn) {
-            newRanges.push({ start: date, end: addDays(date, 1) });
+          if (!ranges.some(isInRange)) {
+            newRanges.push({
+              start: parseHotelYMDToNoon(dYMD),
+              end: parseHotelYMDToNoon(addDaysToYMD(dYMD, 1)),
+            });
             activeSegmentRef.current[chambreId] = newRanges.length - 1;
           }
         }
@@ -1838,11 +2261,16 @@ function EditReservation({
         const days = eachDayOfInterval({ start: date, end: currentLastDay });
         const allFree = days.every((d) => isRoomAvailable(chambreId, d));
         if (allFree) {
-          newRanges[activeIdx] = { start: date, end: current.end };
+          newRanges[activeIdx] = {
+            start: parseHotelYMDToNoon(dYMD),
+            end: current.end,
+          };
         } else {
-          const alreadyIn = ranges.some((rng) => date >= rng.start && date < rng.end);
-          if (!alreadyIn) {
-            newRanges.push({ start: date, end: addDays(date, 1) });
+          if (!ranges.some(isInRange)) {
+            newRanges.push({
+              start: parseHotelYMDToNoon(dYMD),
+              end: parseHotelYMDToNoon(addDaysToYMD(dYMD, 1)),
+            });
             activeSegmentRef.current[chambreId] = newRanges.length - 1;
           }
         }
@@ -1859,7 +2287,12 @@ function EditReservation({
     const ranges = selectedRoomsMap[chambreId];
     if (ranges && ranges.length > 0) {
       const activeIdx = activeSegmentRef.current[chambreId] ?? ranges.length - 1;
-      const matchedIdx = ranges.findIndex((rng) => date >= rng.start && date < rng.end);
+      const dYMD = toHotelYMD(date);
+      const matchedIdx = ranges.findIndex((rng) => {
+        const sYMD = toHotelYMD(rng.start);
+        const eYMD = toHotelYMD(rng.end);
+        return dYMD >= sYMD && dYMD < eYMD;
+      });
       if (matchedIdx !== -1) {
         return matchedIdx === activeIdx ? "#66BB6A" : "#2E7D32";
       }
@@ -1923,10 +2356,10 @@ function EditReservation({
           ) || existingStays.find((s) => s.chambreId === rId && !list.some((item) => item.id === s.id));
 
           list.push({
-            id: existingStay?.id || `stay_${stayCounter}`,
+            id: existingStay?.id || `${r.id}_s${stayCounter}`,
             chambreId: rId,
-            dateDebut: range.start.toISOString(),
-            dateFin: range.end.toISOString(),
+            dateDebut: toHotelStorageISO(range.start),
+            dateFin: toHotelStorageISO(range.end),
             nuits: nights,
             statut: form.statut,
             nbPersonnes: form.nbPersonnes,
@@ -2001,8 +2434,8 @@ function EditReservation({
         const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
         details.push({
           chambreId: rId,
-          dateDebut: range.start.toISOString(),
-          dateFin: range.end.toISOString(),
+          dateDebut: toHotelStorageISO(range.start),
+          dateFin: toHotelStorageISO(range.end),
           nuits: nights,
           tarifBase: ch?.tarif_base || 0,
         });
@@ -2021,8 +2454,8 @@ function EditReservation({
       chambreId: roomIds[0] || "",
       chambresDetails: details,
       stays: allReservationStays,
-      dateDebut: globalStart ? globalStart.toISOString() : r.dateDebut,
-      dateFin: globalEnd ? globalEnd.toISOString() : r.dateFin,
+      dateDebut: globalStart ? toHotelStorageISO(globalStart) : r.dateDebut,
+      dateFin: globalEnd ? toHotelStorageISO(globalEnd) : r.dateFin,
       nbPersonnes: form.nbPersonnes,
       statut: finalStatut,
       packId: selectedPack?.id,
@@ -2031,6 +2464,7 @@ function EditReservation({
       packTypeCalcul: selectedPack?.typeCalcul,
       accompte: form.accompte ? Number(form.accompte) : 0,
       methodePaiementAccompte: form.methodePaiementAccompte,
+      updatedBy: userEmail || user?.email,
     });
   }
 
@@ -2039,7 +2473,7 @@ function EditReservation({
       (f) =>
         (f.reservationId === r.id ||
           f.reservationIds?.includes(r.id) ||
-          (f.stayIds && allReservationStays.some((s) => f.stayIds?.includes(s.id)))) &&
+          allReservationStays.some((s) => s.invoiceId === f.id && (f.reservationId === r.id || !f.reservationId))) &&
         f.source === "Hebergement"
     );
   }, [factures, r.id, allReservationStays]);
@@ -2054,6 +2488,35 @@ function EditReservation({
 
   return (
     <Stack spacing={2} sx={{ mt: 1 }}>
+      {/* Traçabilité & Suivi Opérateur */}
+      {(r.createdBy || (r as any).updatedBy || (r as any).createdAt) && (
+        <Box
+          sx={{
+            p: 1.2,
+            bgcolor: "#f8fafc",
+            borderRadius: 1.5,
+            border: "1px dashed #cbd5e1",
+          }}
+        >
+          <Stack direction="row" spacing={2} flexWrap="wrap" alignItems="center">
+            {r.createdBy && (
+              <Typography variant="caption" sx={{ color: "#475569" }}>
+                👤 Enregistré par : <b>{r.createdBy}</b>
+              </Typography>
+            )}
+            {(r as any).updatedBy && (
+              <Typography variant="caption" sx={{ color: "#475569" }}>
+                ✏️ Modifié par : <b>{(r as any).updatedBy}</b>
+              </Typography>
+            )}
+            {(r as any).createdAt && (
+              <Typography variant="caption" sx={{ color: "#64748b" }}>
+                📅 Créé le : {new Date((r as any).createdAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}
+              </Typography>
+            )}
+          </Stack>
+        </Box>
+      )}
       {isOtherStaffReservation ? (
         <Paper variant="outlined" sx={{ p: 2, bgcolor: "#f8fafc", borderRadius: 2 }}>
           <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
@@ -2423,19 +2886,29 @@ function EditReservation({
                   const available = isRoomAvailable(chambre.id, date);
                   const color = getCellColor(chambre.id, date);
                   const isCtrlHint = isSelected && available;
+                  const dYMD = toHotelYMD(date);
+                  const isCurrentStay = !!ranges && ranges.some((rng) => {
+                    const sYMD = toHotelYMD(rng.start);
+                    const eYMD = toHotelYMD(rng.end);
+                    return dYMD >= sYMD && dYMD < eYMD;
+                  });
+
                   return (
                     <Box
                       key={`${chambre.id}-${date.toISOString()}`}
                       onClick={(e) => !isOtherStaffReservation && available && handleCellClick(chambre.id, date, e.ctrlKey || e.metaKey)}
                       title={!isOtherStaffReservation && isCtrlHint ? "Ctrl+Clic pour ajouter un séjour distinct" : undefined}
+                      className={isCurrentStay ? "pulse-modal-stay-cell" : undefined}
                       sx={{
                         height: 32,
                         bgcolor: color,
-                        border: "1px solid",
-                        borderColor: "divider",
+                        border: isCurrentStay ? "2px solid #16a34a" : "1px solid",
+                        borderColor: isCurrentStay ? "#16a34a" : "divider",
                         cursor: (!isOtherStaffReservation && available) ? "pointer" : "default",
                         opacity: available ? 1 : 0.6,
                         borderRadius: "4px",
+                        position: isCurrentStay ? "relative" : undefined,
+                        zIndex: isCurrentStay ? 2 : undefined,
                         "&:hover": (!isOtherStaffReservation && available) ? { opacity: 0.8 } : {},
                       }}
                     />
@@ -2566,8 +3039,8 @@ function EditReservation({
                           )}
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
-                          Du {format(item.start, "dd/MM/yyyy")} au {format(item.end, "dd/MM/yyyy")} ({item.nights} nuit
-                          {item.nights > 1 ? "s" : ""})
+                          Du {formatHotelDate(item.start)} au {formatHotelDate(item.end)}
+                          {item.nights > 1 ? ` (${item.nights} nuits)` : ""}
                         </Typography>
                       </Box>
                       <Stack direction="row" spacing={1} alignItems="center">
@@ -3008,8 +3481,8 @@ function EditReservation({
                         label={
                           <Box sx={{ fontSize: "0.8rem" }}>
                             <strong>Chambre {ch?.numero || st.chambreId}</strong> — Du{" "}
-                            {format(new Date(st.dateDebut), "dd/MM/yyyy")} au{" "}
-                            {format(new Date(st.dateFin), "dd/MM/yyyy")}
+                            {formatHotelDate(st.dateDebut)} au{" "}
+                            {formatHotelDate(st.dateFin)}
                             {isAlreadyBilledFacture ? (
                               <Chip size="small" color="success" label="Facturé (Définitif)" sx={{ ml: 1, height: 18, fontSize: "0.65rem" }} />
                             ) : isAlreadyBilledProforma ? (

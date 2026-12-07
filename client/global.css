@@ -107,3 +107,155 @@
     @apply bg-background text-foreground;
   }
 }
+
+@keyframes pulseStayCell {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.75), 0 1px 3px rgba(30, 58, 138, 0.12);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 3.5px rgba(59, 130, 246, 0.35), 0 2px 6px rgba(30, 58, 138, 0.18);
+    transform: scale(1.015);
+  }
+}
+
+@keyframes pulseModalStayCell {
+  0%, 100% {
+    box-shadow: 0 0 0 1.5px rgba(22, 163, 74, 0.8), 0 1px 3px rgba(20, 83, 45, 0.12);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 3.5px rgba(34, 197, 94, 0.35), 0 2px 6px rgba(20, 83, 45, 0.18);
+    transform: scale(1.015);
+  }
+}
+
+.pulse-stay-cell {
+  animation: pulseStayCell 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite !important;
+  position: relative !important;
+  z-index: 5 !important;
+}
+
+.pulse-modal-stay-cell {
+  animation: pulseModalStayCell 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite !important;
+  position: relative !important;
+  z-index: 5 !important;
+}
+
+/* =========================================================
+   Animated Validation Toast Notifications (Top Layer Popover)
+   ========================================================= */
+.reshpro-toast-region {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 12px;
+  pointer-events: none;
+  max-width: min(420px, calc(100vw - 32px));
+}
+
+.reshpro-toast-card {
+  pointer-events: auto;
+  position: relative;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+  opacity: 0;
+  transform: translate3d(24px, 12px, 0) scale(0.96);
+  transition:
+    opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.36s cubic-bezier(0.16, 1, 0.3, 1),
+    display 0.28s,
+    overlay 0.28s;
+  transition-behavior: allow-discrete;
+}
+
+.reshpro-toast-card:is(:popover-open, .reshpro-toast-open) {
+  display: block;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+@starting-style {
+  .reshpro-toast-card:is(:popover-open, .reshpro-toast-open) {
+    opacity: 0;
+    transform: translate3d(24px, 12px, 0) scale(0.94);
+  }
+}
+
+.reshpro-toast-card.reshpro-toast-leaving {
+  opacity: 0;
+  transform: translate3d(24px, 0, 0) scale(0.96);
+}
+
+@keyframes reshproCheckDraw {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes reshproRingPop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes reshproToastProgress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.reshpro-toast-ring {
+  animation: reshproRingPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.reshpro-toast-check-path {
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+  animation: reshproCheckDraw 0.35s cubic-bezier(0.65, 0, 0.45, 1) 0.14s forwards;
+}
+
+.reshpro-toast-progress {
+  transform-origin: left center;
+  animation: reshproToastProgress var(--toast-duration, 4500ms) linear forwards;
+}
+
+.reshpro-toast-card:hover .reshpro-toast-progress,
+.reshpro-toast-card:focus-within .reshpro-toast-progress {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reshpro-toast-card,
+  .reshpro-toast-ring,
+  .reshpro-toast-check-path,
+  .reshpro-toast-progress {
+    animation: none !important;
+    transition: none !important;
+  }
+  .reshpro-toast-check-path {
+    stroke-dashoffset: 0;
+  }
+}

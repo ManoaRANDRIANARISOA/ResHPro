@@ -71,6 +71,9 @@ export default function FichesTechniques() {
   const prixVente = selectedItem?.prix || 0;
   const margeReelle = prixVente - coutMatiere;
   const margePourcent = prixVente > 0 ? (margeReelle / prixVente) * 100 : 0;
+  const coeffMultiplicateur = coutMatiere > 0 ? prixVente / coutMatiere : 0;
+  const foodCostRatio = prixVente > 0 ? (coutMatiere / prixVente) * 100 : 0;
+  const prixConseille = Math.round(coutMatiere * 3.8);
 
   let margeColor: "success" | "warning" | "error" = "success";
   if (margePourcent < 40) margeColor = "error";
@@ -338,13 +341,43 @@ export default function FichesTechniques() {
                             sx={{ fontWeight: 800, fontSize: "1.1rem", height: 32 }}
                           />
                         </Box>
+
+                        <Box display="flex" justifyContent="space-between" alignItems="center">
+                          <Typography color="text.secondary">Ratio Matière (Food Cost)</Typography>
+                          <Typography fontWeight={700} color={foodCostRatio <= 32 ? "success.main" : "warning.main"}>
+                            {foodCostRatio.toFixed(1)}% <Typography component="span" variant="caption" color="text.secondary">(Cible &le; 30%)</Typography>
+                          </Typography>
+                        </Box>
+
+                        <Box display="flex" justifyContent="space-between" alignItems="center">
+                          <Typography color="text.secondary">Coefficient Multiplicateur</Typography>
+                          <Chip 
+                            label={coeffMultiplicateur > 0 ? `${coeffMultiplicateur.toFixed(2)}x` : "—"} 
+                            color={coeffMultiplicateur >= 3.5 ? "success" : coeffMultiplicateur >= 2.8 ? "warning" : "error"} 
+                            size="small"
+                            sx={{ fontWeight: 700 }}
+                          />
+                        </Box>
+
+                        {coutMatiere > 0 && (
+                          <Box display="flex" justifyContent="space-between" alignItems="center">
+                            <Typography color="text.secondary">Prix conseillé (Norme x3.8)</Typography>
+                            <Typography fontWeight={700} color="primary.main">{prixConseille.toLocaleString()} Ar</Typography>
+                          </Box>
+                        )}
+
+                        <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "info.50", borderColor: "info.200", mt: 1 }}>
+                          <Typography variant="caption" color="info.dark" sx={{ display: "block", lineHeight: 1.4 }}>
+                            <strong>Norme CHR :</strong> Le coefficient multiplicateur (&ge; x3.5) couvre la matière (25-30%), les <strong>fluides & énergie</strong> (gaz, eau, électricité ~15-20%), la <strong>masse salariale</strong> (~30-35%) et la <strong>marge nette</strong> (~15%).
+                          </Typography>
+                        </Paper>
                       </Stack>
 
                       <Button 
                         fullWidth 
                         variant="contained" 
                         color="primary" 
-                        sx={{ mt: 4 }}
+                        sx={{ mt: 3 }}
                         onClick={handleSaveMenuSync}
                       >
                         Synchroniser avec le Menu

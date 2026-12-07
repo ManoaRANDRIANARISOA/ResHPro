@@ -133,7 +133,7 @@ export interface TenantPublicConfig {
 export function getSubscriptionDetails(sub?: TenantSubscription) {
   const defaultCommercial = {
     telephone: "034 71 517 89",
-    email: "commercial@reshpro.mg",
+    email: "man.wrk@gmail.com",
     nom: "Service Commercial ResiPro",
   };
 
@@ -191,6 +191,11 @@ export function getSubscriptionDetails(sub?: TenantSubscription) {
       ? sub.contactCommercial.telephone
       : "034 71 517 89";
 
+  const commercialMail =
+    sub.contactCommercial?.email && !sub.contactCommercial.email.includes("reshpro.mg")
+      ? sub.contactCommercial.email
+      : "man.wrk@gmail.com";
+
   return {
     status: calculatedStatus,
     daysRemaining: Math.max(0, daysRemaining),
@@ -202,7 +207,7 @@ export function getSubscriptionDetails(sub?: TenantSubscription) {
     endDateFormatted: sub.endDate,
     contactCommercial: {
       telephone: commercialTel,
-      email: sub.contactCommercial?.email || "commercial@reshpro.mg",
+      email: commercialMail,
       nom: sub.contactCommercial?.nom || "Service Commercial ResiPro",
     },
     suspendedReason: sub.suspendedReason,

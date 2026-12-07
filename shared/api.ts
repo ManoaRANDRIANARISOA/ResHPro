@@ -133,6 +133,7 @@ export interface Reservation {
   gracePeriodMinutes: number;
   notes?: string;
   createdBy?: string;
+  updatedBy?: string;
 }
 
 export type { HebergementPack, HebergementTaxe } from "./tenant";
@@ -243,6 +244,7 @@ export interface Facture {
   createdBy?: string;
   numeroProformaInitiale?: string; // Référence du devis / proforma initial si converti
   dateProformaInitiale?: string; // Date d'émission du devis initial
+  stockDecremente?: boolean; // Indique si les ingrédients du stock ont été décomptés
   updatedAt?: string; // Date ISO de dernière mise à jour
 }
 
@@ -377,6 +379,46 @@ export function isOfficialInvoice(f?: Pick<Facture, "typeDocument" | "numero" | 
   if (isProformaDocument(f)) return false;
   if (f.statut === "annulee") return false;
   return !f.typeDocument || f.typeDocument === "facture";
+}
+
+/**
+ * Vérifie si une réservation possède déjà une facture définitive officielle active (non annulée et non proforma).
+ * Règle d'or métier : 1 réservation = 1 seule facture définitive active.
+ */
+export function hasDefinitiveInvoice(reservation: Reservation, factures: Facture[]): boolean {
+  if (!reservation || !factures || factures.length === 0) return false;
+  return factures.some((f) => {
+    if (!isOfficialInvoice(f)) return false;
+    if (f.reservationId === reservation.id) return true;
+    if (f.reservationIds && f.reservationIds.includes(reservation.id)) return true;
+    if ((reservation.stays || []).some((s: any) => s.invoiceId === f.id)) return true;
+    if (f.stayIds && (reservation.stays || []).some((s: any) => f.stayIds?.includes(s.id))) return true;
+    return false;
+  });
+}
+
+/**
+ * Récupère le devis / proforma actif lié à une réservation (s'il en existe un).
+ */
+export function getActiveProforma(reservation: Reservation, factures: Facture[]): Facture | undefined {
+  if (!reservation || !factures || factures.length === 0) return undefined;
+  return factures.find((f) => {
+    if (!isProformaDocument(f) || f.statut === "annulee") return false;
+    if (f.reservationId === reservation.id) return true;
+    if (f.reservationIds && f.reservationIds.includes(reservation.id)) return true;
+    if ((reservation.stays || []).some((s: any) => s.invoiceId === f.id)) return true;
+    if (f.stayIds && (reservation.stays || []).some((s: any) => f.stayIds?.includes(s.id))) return true;
+    return false;
+  });
+}
+
+/**
+ * Détermine si une réservation est en attente de facturation définitive (séjour non annulé, sans facture officielle).
+ */
+export function isReservationUninvoiced(reservation: Reservation, factures: Facture[]): boolean {
+  if (!reservation) return false;
+  if (reservation.statut === "annulee" || reservation.statut === "no_show") return false;
+  return !hasDefinitiveInvoice(reservation, factures);
 }
 
 // Demo API response used by the starter endpoints

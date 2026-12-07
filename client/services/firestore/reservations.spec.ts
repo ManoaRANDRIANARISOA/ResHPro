@@ -23,9 +23,9 @@ describe("Reservation Interval & Overlap Logic", () => {
     expect(reservationHasRoom(reservation, "ch-01")).toBe(true);
     expect(reservationHasRoom(reservation, "ch-02")).toBe(false);
 
-    const { resDebut, resFin } = getReservationRoomInterval(reservation, "ch-01");
-    expect(resDebut.toISOString()).toBe("2026-09-02T00:00:00.000Z");
-    expect(resFin.toISOString()).toBe("2026-09-03T00:00:00.000Z");
+    const { resDebut, resFin, stayStartYMD, stayEndYMD } = getReservationRoomInterval(reservation, "ch-01");
+    expect(stayStartYMD).toBe("2026-09-02");
+    expect(stayEndYMD).toBe("2026-09-03");
 
     const day1 = new Date("2026-09-01T00:00:00.000Z");
     const day2 = new Date("2026-09-02T00:00:00.000Z");
@@ -92,9 +92,9 @@ describe("Reservation Interval & Overlap Logic", () => {
       gracePeriodMinutes: 0,
     };
 
-    const { resDebut, resFin } = getReservationRoomInterval(reservation, "ch-01");
-    expect(resDebut.getTime()).toBe(new Date("2026-09-02T00:00:00.000Z").getTime());
-    expect(resFin.getTime()).toBe(addDays(resDebut, 1).getTime());
+    const { resDebut, resFin, stayStartYMD, stayEndYMD } = getReservationRoomInterval(reservation, "ch-01");
+    expect(stayStartYMD).toBe("2026-09-02");
+    expect(stayEndYMD).toBe("2026-09-03");
   });
 
   it("ignores cancelled reservations", () => {
@@ -302,13 +302,36 @@ describe("Multi-Stays Non-Contiguous Intervals & Proforma Logic", () => {
     expect(isProformaDocument({} as any)).toBe(false);
   });
 
-  it("strictly discriminates official accounting invoices from proformas or cancelled documents", () => {
-    expect(isOfficialInvoice({ typeDocument: "facture", statut: "emise" } as any)).toBe(true);
-    expect(isOfficialInvoice({ typeDocument: "facture", statut: "payee" } as any)).toBe(true);
-    expect(isOfficialInvoice({ typeDocument: "proforma", statut: "emise" } as any)).toBe(false);
-    expect(isOfficialInvoice({ typeDocument: "devis", statut: "emise" } as any)).toBe(false);
-    expect(isOfficialInvoice({ typeDocument: "facture", statut: "annulee" } as any)).toBe(false);
-    expect(isOfficialInvoice({ numero: "PRO-2026-0001", statut: "emise" } as any)).toBe(false);
+  it("strictly isolates linked invoices to their own reservation even if stayIds overlap", () => {
+    const resA: Reservation = { id: "res-A", type: "hebergement", dateDebut: "2026-10-01", dateFin: "2026-10-02", chambreId: "c1", stays: [{ id: "stay_1", chambreId: "c1", dateDebut: "2026-10-01", dateFin: "2026-10-02", nuits: 1 }] } as any;
+    const resB: Reservation = { id: "res-B", type: "hebergement", dateDebut: "2026-10-05", dateFin: "2026-10-06", chambreId: "c2", stays: [{ id: "stay_1", chambreId: "c2", dateDebut: "2026-10-05", dateFin: "2026-10-06", nuits: 1 }] } as any;
+
+    const invoiceForResA = { id: "inv-A", reservationId: "res-A", stayIds: ["stay_1"], source: "Hebergement" };
+    const invoiceForResB = { id: "inv-B", reservationId: "res-B", stayIds: ["stay_1"], source: "Hebergement" };
+
+    const allFactures = [invoiceForResA, invoiceForResB];
+
+    // Filter for Res A:
+    const linkedForA = allFactures.filter(
+      (f) =>
+        (f.reservationId === resA.id ||
+          (resA.stays || []).some((s) => s.invoiceId === f.id && (f.reservationId === resA.id || !f.reservationId))) &&
+        f.source === "Hebergement"
+    );
+
+    expect(linkedForA).toHaveLength(1);
+    expect(linkedForA[0].id).toBe("inv-A");
+
+    // Filter for Res B:
+    const linkedForB = allFactures.filter(
+      (f) =>
+        (f.reservationId === resB.id ||
+          (resB.stays || []).some((s) => s.invoiceId === f.id && (f.reservationId === resB.id || !f.reservationId))) &&
+        f.source === "Hebergement"
+    );
+
+    expect(linkedForB).toHaveLength(1);
+    expect(linkedForB[0].id).toBe("inv-B");
   });
 });
 

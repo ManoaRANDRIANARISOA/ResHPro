@@ -25,6 +25,7 @@ import HebergementClients from "@/pages/hebergement/Clients";
 import HebergementStock from "@/pages/hebergement/Stock";
 import HebergementTarifs from "@/pages/hebergement/Tarifs";
 import Financier from "@/pages/Financier";
+import RapportsFinanciers from "@/pages/financier/RapportsFinanciers";
 import AdminPage from "@/pages/Admin";
 import RestoStock from "@/pages/restaurant/Stock";
 import RouteGuard from "@/components/RouteGuard";
@@ -35,7 +36,53 @@ import { getSubscriptionDetails } from "@shared/tenant";
 
 const queryClient = new QueryClient();
 
-import { useEffect, useState } from "react";
+import { Component, ErrorInfo, ReactNode, useEffect, useState } from "react";
+
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; errorMessage: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: "" };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, errorMessage: error?.message || "Erreur inattendue" };
+  }
+
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error("Unhandled UI error:", error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+          <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-6 text-center space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Une erreur d'affichage est survenue</h2>
+            <p className="text-sm text-slate-600">
+              Votre session est toujours active. Cliquez ci-dessous pour rétablir l'affichage sans perdre votre connexion.
+            </p>
+            {this.state.errorMessage && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2 break-words">
+                {this.state.errorMessage}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: "" })}
+              className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition-colors"
+            >
+              Rétablir l'écran
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function AuthGuard({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, isLoading, logout } = useAuth();
@@ -43,10 +90,10 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
   const [superAdminBypassed, setSuperAdminBypassed] = useState(false);
 
   useEffect(() => {
-    if (user && !user.superAdmin && user.tenantId !== tenantId) {
+    if (!isLoading && tenantId && user && !user.superAdmin && user.tenantId && user.tenantId !== tenantId) {
       logout();
     }
-  }, [user, tenantId, logout]);
+  }, [isLoading, user, tenantId, logout]);
 
   if (isLoading) {
     return <div>Chargement...</div>;
@@ -56,7 +103,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
     return <Navigate to="login" replace />;
   }
 
-  if (!user.superAdmin && user.tenantId !== tenantId) {
+  if (!user.superAdmin && tenantId && user.tenantId && user.tenantId !== tenantId) {
     return <Navigate to="login" replace state={{ error: "Votre compte n'est pas rattaché à cet établissement. Veuillez vérifier le lien ou contacter votre administrateur." }} />;
   }
 
@@ -123,6 +170,9 @@ function AuthenticatedTenantRoutes() {
         <Route path="financier" element={
           <RouteGuard allowed={["admin","direction","comptable","comptoir","reception","resp_hebergement","resp_resto","dircom"]}><Financier /></RouteGuard>
         } />
+        <Route path="financier/rapports" element={
+          <RouteGuard allowed={["admin","direction","comptable","resp_hebergement","resp_resto"]}><RapportsFinanciers /></RouteGuard>
+        } />
         <Route path="rh" element={
           <RouteGuard allowed={["admin","direction","comptable","resp_hebergement","resp_resto"]}><RHPage /></RouteGuard>
         } />
@@ -178,9 +228,11 @@ function TenantRoutes() {
         <Routes>
           <Route path="login" element={<Login />} />
           <Route path="*" element={
-            <AuthGuard>
-              <AuthenticatedTenantRoutes />
-            </AuthGuard>
+            <AppErrorBoundary>
+              <AuthGuard>
+                <AuthenticatedTenantRoutes />
+              </AuthGuard>
+            </AppErrorBoundary>
           } />
         </Routes>
       </DynamicThemeProvider>

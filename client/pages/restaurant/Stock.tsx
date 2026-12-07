@@ -194,13 +194,30 @@ function AlertsBar({
   );
 }
 
-const sousCategorieLabels: Record<SousCategorieStock, string> = {
-  cuisine: "Cuisine",
+const sousCategorieLabels: Record<string, string> = {
+  viandes: "Viandes & Volailles",
+  poissons: "Poissons & Fruits de mer",
+  feculents: "Féculents & Céréales",
+  legumes: "Fruits & Légumes",
+  epicerie: "Épicerie & Condiments",
+  boissons: "Boissons & Sodas",
+  alcools: "Vins & Spiritueux",
+  cuisine: "Cuisine (Général)",
   petit_dejeuner: "Petit déjeuner",
-  linge_lit: "Linge de lit",
-  linge_salle: "Linge de salle",
-  entretien: "Produits",
+  entretien: "Produits d'entretien",
 };
+
+const RESTO_CATEGORIES = [
+  { id: "viandes", label: "Viandes & Volailles" },
+  { id: "poissons", label: "Poissons & Fruits de mer" },
+  { id: "legumes", label: "Fruits & Légumes" },
+  { id: "feculents", label: "Féculents & Céréales" },
+  { id: "epicerie", label: "Épicerie & Condiments" },
+  { id: "boissons", label: "Boissons & Sodas" },
+  { id: "alcools", label: "Vins & Spiritueux" },
+  { id: "cuisine", label: "Cuisine (Général)" },
+  { id: "entretien", label: "Produits d'entretien" },
+];
 
 export default function RestoStock() {
   const { data: all } = useStockProduits();
@@ -376,11 +393,14 @@ export default function RestoStock() {
                 size="small"
                 value={catFilter}
                 onChange={(e) => setCatFilter(e.target.value as any)}
-                sx={{ minWidth: 150 }}
+                sx={{ minWidth: 160 }}
               >
                 <MenuItem value="all">Toutes catégories</MenuItem>
-                <MenuItem value="cuisine">Cuisine</MenuItem>
-                <MenuItem value="entretien">Produits</MenuItem>
+                {RESTO_CATEGORIES.map((c) => (
+                  <MenuItem key={c.id} value={c.id}>
+                    {c.label}
+                  </MenuItem>
+                ))}
               </Select>
 
               <TextField
@@ -451,8 +471,11 @@ export default function RestoStock() {
                   }))
                 }
               >
-                <MenuItem value="cuisine">Cuisine</MenuItem>
-                <MenuItem value="entretien">Produits</MenuItem>
+                {RESTO_CATEGORIES.map((c) => (
+                  <MenuItem key={c.id} value={c.id}>
+                    {c.label}
+                  </MenuItem>
+                ))}
               </Select>
               <Select
                 size="small"
@@ -545,8 +568,11 @@ export default function RestoStock() {
                       }))
                     }
                   >
-                    <MenuItem value="cuisine">Cuisine</MenuItem>
-                    <MenuItem value="entretien">Produits</MenuItem>
+                    {RESTO_CATEGORIES.map((c) => (
+                      <MenuItem key={c.id} value={c.id}>
+                        {c.label}
+                      </MenuItem>
+                    ))}
                   </Select>
                   <Select
                     size="small"
@@ -620,7 +646,7 @@ export default function RestoStock() {
                   <Box>
                     <Chip 
                       size="small" 
-                      label={sousCategorieLabels[r.sousCategorie]} 
+                      label={sousCategorieLabels[r.sousCategorie] || r.sousCategorie} 
                       variant="outlined"
                     />
                   </Box>

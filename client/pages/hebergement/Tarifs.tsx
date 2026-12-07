@@ -33,8 +33,19 @@ import CardGiftcardIcon from "@mui/icons-material/CardGiftcard";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
 import LockIcon from "@mui/icons-material/Lock";
+import CloseIcon from "@mui/icons-material/Close";
+import BuildIcon from "@mui/icons-material/Build";
 import { useEffect, useState, useMemo } from "react";
-import { useChambres, useCreateChambre, useUpdateChambre, useDeleteChambre } from "@/services/api";
+import { format, addDays } from "date-fns";
+import {
+  useChambres,
+  useCreateChambre,
+  useUpdateChambre,
+  useDeleteChambre,
+  useRoomMaintenance,
+  useAddRoomMaintenance,
+  useRemoveRoomMaintenance,
+} from "@/services/api";
 import type { Chambre, HebergementPack } from "@shared/api";
 import { HebergementTaxe, DEFAULT_HEBERGEMENT_TAXES } from "@shared/tenant";
 import { useTenant } from "@/contexts/TenantContext";
@@ -162,7 +173,14 @@ export default function HebergementTarifs() {
   const createChambre = useCreateChambre();
   const updateChambre = useUpdateChambre();
   const deleteChambre = useDeleteChambre();
+  const { data: maintenance = [] } = useRoomMaintenance();
+  const addMaint = useAddRoomMaintenance();
+  const removeMaint = useRemoveRoomMaintenance();
   const { config, tenantId, refreshConfig } = useTenant();
+
+  const [maintRoomId, setMaintRoomId] = useState<string>("");
+  const [maintStart, setMaintStart] = useState<string>(() => format(new Date(), "yyyy-MM-dd"));
+  const [maintEnd, setMaintEnd] = useState<string>(() => format(addDays(new Date(), 1), "yyyy-MM-dd"));
 
   const [tabValue, setTabValue] = useState<number>(0);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -635,6 +653,118 @@ export default function HebergementTarifs() {
               Enregistrer les Tarifs
             </Button>
           </Stack>
+
+          {/* SECTION : INDISPONIBILITÉS & CHAMBRES HORS SERVICE */}
+          <Box sx={{ mt: 5, pt: 3, borderTop: "2px dashed #e2e8f0" }}>
+            <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }} mb={2} gap={1}>
+              <Box>
+                <Stack direction="row" alignItems="center" spacing={1}>
+                  <Chip icon={<BuildIcon sx={{ fontSize: "1rem !important" }} />} size="small" label="Maintenance" sx={{ bgcolor: "#fee2e2", color: "#991b1b", fontWeight: 800 }} />
+                  <Typography variant="h6" fontWeight={800} color="#0f172a">
+                    Chambres Hors Service & Indisponibilités
+                  </Typography>
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
+                  Bloquez temporairement une chambre pour entretien, rénovation ou indisponibilité. Ces périodes bloquent les réservations sur le planning et le calendrier.
+                </Typography>
+              </Box>
+            </Stack>
+
+            <Paper sx={{ p: 2, bgcolor: "#f8fafc", borderRadius: 2, border: "1px solid #e2e8f0", mb: 2 }}>
+              <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} alignItems={{ xs: "stretch", md: "center" }}>
+                <Select
+                  size="small"
+                  value={maintRoomId || (rooms?.[0]?.id || "")}
+                  onChange={(e) => setMaintRoomId(e.target.value)}
+                  sx={{ minWidth: 200, bgcolor: "#fff" }}
+                >
+                  {(rooms || []).map((ch) => (
+                    <MenuItem key={ch.id} value={ch.id}>
+                      Chambre {ch.numero} ({ch.categorie})
+                    </MenuItem>
+                  ))}
+                </Select>
+
+                <TextField
+                  size="small"
+                  type="date"
+                  label="Début indisponibilité"
+                  value={maintStart}
+                  onChange={(e) => setMaintStart(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  sx={{ minWidth: 160, bgcolor: "#fff" }}
+                />
+
+                <TextField
+                  size="small"
+                  type="date"
+                  label="Fin indisponibilité"
+                  value={maintEnd}
+                  onChange={(e) => setMaintEnd(e.target.value)}
+                  InputLabelProps={{ shrink: true }}
+                  sx={{ minWidth: 160, bgcolor: "#fff" }}
+                />
+
+                <Button
+                  variant="contained"
+                  color="error"
+                  size="small"
+                  onClick={() => {
+                    const targetId = maintRoomId || rooms?.[0]?.id;
+                    if (!targetId || !maintStart || !maintEnd) return;
+                    addMaint.mutate(
+                      { chambreId: targetId, dateDebut: maintStart, dateFin: maintEnd },
+                      {
+                        onSuccess: () => {
+                          updateChambre.mutate({ id: targetId, statut: "maintenance" } as any);
+                          setSuccessMsg("Période hors service enregistrée avec succès !");
+                        },
+                      }
+                    );
+                  }}
+                  sx={{ fontWeight: 700, borderRadius: 1.5, px: 2 }}
+                >
+                  Marquer Hors Service
+                </Button>
+              </Stack>
+            </Paper>
+
+            {/* LISTE DES PÉRIODES HORS SERVICE ACTIVES */}
+            {maintenance.length > 0 ? (
+              <Stack spacing={1}>
+                <Typography variant="caption" fontWeight={700} color="text.secondary">
+                  Périodes d'indisponibilité programmées ({maintenance.length}) :
+                </Typography>
+                <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+                  {maintenance.map((m) => {
+                    const ch = (rooms || []).find((c) => c.id === m.chambreId);
+                    return (
+                      <Chip
+                        key={m.id}
+                        color="error"
+                        variant="outlined"
+                        label={`Chambre ${ch?.numero || m.chambreId} : ${format(new Date(m.dateDebut), "dd/MM/yyyy")} au ${format(new Date(m.dateFin), "dd/MM/yyyy")}`}
+                        onDelete={() => {
+                          removeMaint.mutate(m.id, {
+                            onSuccess: () => {
+                              updateChambre.mutate({ id: m.chambreId, statut: "libre" } as any);
+                              setSuccessMsg("Chambre réactivée et remise en service !");
+                            },
+                          });
+                        }}
+                        deleteIcon={<Tooltip title="Réactiver et remettre en service"><CloseIcon fontSize="small" /></Tooltip>}
+                        sx={{ fontWeight: 600, py: 0.5 }}
+                      />
+                    );
+                  })}
+                </Box>
+              </Stack>
+            ) : (
+              <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic" }}>
+                Aucune chambre n'est actuellement marquée hors service.
+              </Typography>
+            )}
+          </Box>
         </Paper>
       )}
 

@@ -100,6 +100,17 @@ function AlertsBar({
   );
 }
 
+const sousCategorieLabels: Record<string, string> = {
+  linge: "Linge hôtelier",
+  linge_lit: "Linge de lit",
+  linge_salle: "Linge de bain",
+  produits_accueil: "Produits d'accueil",
+  hygiene: "Hygiène & Soins",
+  entretien: "Entretien & Ménage",
+  menage: "Ménage",
+  petit_dejeuner: "Petit déjeuner",
+};
+
 function Section({
   title,
   allowedSousCats,
@@ -288,7 +299,7 @@ function Section({
           >
             {allowedSousCats.map((c) => (
               <MenuItem key={c} value={c}>
-                {c}
+                {sousCategorieLabels[c] || c}
               </MenuItem>
             ))}
           </Select>
@@ -358,7 +369,7 @@ function Section({
               >
                 {allowedSousCats.map((c) => (
                   <MenuItem key={c} value={c}>
-                    {c}
+                    {sousCategorieLabels[c] || c}
                   </MenuItem>
                 ))}
               </Select>
@@ -405,7 +416,9 @@ function Section({
                 {statusChip(r.stock, r.seuilMin)}
                 <Typography>{r.nom}</Typography>
               </Box>
-              <Box>{r.sousCategorie}</Box>
+              <Box sx={{ color: "text.secondary" }}>
+                {sousCategorieLabels[r.sousCategorie] || r.sousCategorie}
+              </Box>
               <Box>{r.seuilMin}</Box>
               <Box>{r.stock}</Box>
               <Stack direction="row" spacing={1}>
@@ -427,6 +440,7 @@ function Section({
   );
 }
 
+
 export default function HebergementStock() {
   const { data: all } = useStockProduits();
   const hebergRows = useMemo(
@@ -434,10 +448,33 @@ export default function HebergementStock() {
     [all],
   );
 
+  const knownSousCats = [
+    "linge",
+    "linge_lit",
+    "linge_salle",
+    "produits_accueil",
+    "hygiene",
+    "entretien",
+    "menage",
+    "petit_dejeuner",
+  ];
+
+  const otherSousCats = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          hebergRows
+            .map((r) => r.sousCategorie)
+            .filter((sc) => sc && !knownSousCats.includes(sc)),
+        ),
+      ),
+    [hebergRows],
+  );
+
   return (
     <Box>
       <Typography variant="h4" fontWeight={800} mb={2}>
-        Hébergement — Stock
+        Hébergement — Stock & Consommables
       </Typography>
       <Stack spacing={2}>
         <Paper sx={{ p: 2 }}>
@@ -454,15 +491,32 @@ export default function HebergementStock() {
           />
         </Paper>
         <Section
-          title="Service linge"
-          allowedSousCats={["linge_lit", "linge_salle", "entretien"]}
+          title="Linge & Literie"
+          allowedSousCats={["linge", "linge_lit", "linge_salle"]}
           famille="Hebergement"
         />
         <Section
-          title="Petit déjeuner"
+          title="Produits d'accueil & Hygiène"
+          allowedSousCats={["produits_accueil", "hygiene"]}
+          famille="Hebergement"
+        />
+        <Section
+          title="Entretien & Ménage"
+          allowedSousCats={["entretien", "menage"]}
+          famille="Hebergement"
+        />
+        <Section
+          title="Petit déjeuner & Room service"
           allowedSousCats={["petit_dejeuner"]}
           famille="Hebergement"
         />
+        {otherSousCats.length > 0 && (
+          <Section
+            title="Autres consommables hébergement"
+            allowedSousCats={otherSousCats}
+            famille="Hebergement"
+          />
+        )}
       </Stack>
     </Box>
   );

@@ -1,4 +1,4 @@
-import { createContext, useContext, PropsWithChildren, useEffect, useState, useMemo } from "react";
+import { createContext, useContext, PropsWithChildren, useEffect, useState, useMemo, useCallback } from "react";
 import { useFirebaseAuth, signInWithEmailAndPassword, signOut, AuthUser, auth } from "@/services/firebase-auth";
 import { useAppDispatch, setRole } from "@/store";
 import { Role, normalizeRole } from "@/hooks/useRBAC";
@@ -29,6 +29,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
         return {
           ...rawUser,
+          tenantId: rawUser.tenantId || prev.tenantId,
+          superAdmin: rawUser.superAdmin || prev.superAdmin,
           role: prev.role || rawUser.role,
           displayName: prev.displayName || rawUser.displayName,
         };
@@ -97,7 +99,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }, [activeUser?.role, activeUser?.superAdmin, dispatch]);
 
-  const login = async (email: string, password: string): Promise<boolean> => {
+  const login = useCallback(async (email: string, password: string): Promise<boolean> => {
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
       // Force refresh du token pour récupérer instantanément les derniers custom claims serveur
@@ -109,27 +111,30 @@ export function AuthProvider({ children }: PropsWithChildren) {
       console.error("Login failed", error);
       return false;
     }
-  };
+  }, []);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       await signOut(auth);
       setSyncedUser(null);
     } catch (error) {
       console.error("Logout failed", error);
     }
-  };
+  }, []);
+
+  const contextValue = useMemo(
+    () => ({
+      user: activeUser,
+      isAuthenticated: !!activeUser,
+      isLoading: authLoading,
+      login,
+      logout,
+    }),
+    [activeUser, authLoading, login, logout]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user: activeUser,
-        isAuthenticated: !!activeUser,
-        isLoading: authLoading,
-        login,
-        logout,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

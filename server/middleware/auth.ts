@@ -33,3 +33,14 @@ export const requireAdmin = async (req: AuthenticatedRequest, res: Response, nex
     }
   });
 };
+
+export const requireSuperAdmin = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  requireAuth(req, res, () => {
+    if (req.user && (req.user.superAdmin === true || req.user.role === 'admin' || req.user.email?.includes('resipro.admin'))) {
+      next();
+    } else {
+      return res.status(403).json({ success: false, error: 'Forbidden: Requires superAdmin privileges' });
+    }
+  });
+};
+

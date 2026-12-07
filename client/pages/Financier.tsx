@@ -60,6 +60,14 @@ import {
   ExpandMore,
   ViewList,
   FolderSpecial,
+  WarningAmber,
+  Description,
+  HourglassEmpty,
+  ErrorOutline,
+  Cancel,
+  Hotel,
+  Restaurant,
+  Event as EventIcon,
 } from "@mui/icons-material";
 import { useAppSelector } from "@/store";
 import { useAuth } from "@/contexts/AuthContext";
@@ -78,8 +86,9 @@ import {
   useBulletinsPaie,
   useAvancesSalaire,
   useStockProduits,
+  useGenerateHebergementInvoice,
 } from "@/services/api";
-import { Facture, FactureLigne, Client, isProformaDocument } from "@shared/api";
+import { Facture, FactureLigne, Client, isProformaDocument, isReservationUninvoiced, getActiveProforma } from "@shared/api";
 import { exportToCSV, exportToPDF, printFacturePro } from "@/lib/export";
 import {
   ResponsiveContainer,
@@ -103,6 +112,30 @@ import {
   format,
 } from "date-fns";
 import { fr } from "date-fns/locale";
+import { useAnimatedToast } from "@/components/ui/AnimatedToast";
+
+function parseSafeDateToYMD(raw: any, fallback = ""): string {
+  if (!raw) return fallback;
+  try {
+    const d =
+      typeof raw?.toDate === "function"
+        ? raw.toDate()
+        : typeof raw?.seconds === "number"
+        ? new Date(raw.seconds * 1000)
+        : new Date(raw);
+    if (isNaN(d.getTime())) return fallback;
+    return format(d, "yyyy-MM-dd");
+  } catch {
+    return fallback;
+  }
+}
+
+function toSafeIsoDate(ymd: string, fallbackIso?: string): string | undefined {
+  if (!ymd || !ymd.trim()) return fallbackIso;
+  const d = new Date(ymd);
+  if (isNaN(d.getTime())) return fallbackIso;
+  return d.toISOString();
+}
 
 // Custom tooltip pour afficher les données des graphiques
 function CustomTooltip({ active, payload, label }: TooltipProps<number, string>) {
@@ -161,7 +194,8 @@ export default function Financier() {
   const { data: restoAll } = useRestoReservations();
   const { data: hebergementAll } = useHebergementReservations();
   const { data: chambresData } = useChambres();
-  const { tenantId, config, publicConfig } = useTenant();
+  const { tenantId, config, publicConfig, refreshConfig } = useTenant();
+  const { showToast, ToastContainer } = useAnimatedToast();
 
   const isRHActive = Boolean(
     config?.modules?.rhPlanningPaie ?? (tenantId === "kanana" || tenantId === "demo")
@@ -172,6 +206,7 @@ export default function Financier() {
   const { data: stockProduits = [] } = useStockProduits();
 
   const create = useCreateFacture();
+  const generateInvoiceMutation = useGenerateHebergementInvoice();
   const updateStatut = useUpdateFactureStatut();
   const updateFacture = useUpdateFacture();
   const deleteFacture = useDeleteFacture();
@@ -197,6 +232,51 @@ export default function Financier() {
     return set;
   }, [hebergementReservations, userEmail]);
 
+  // Filtres
+  const [q, setQ] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "emise" | "payee" | "annulee" | "retard" | "proforma" | "a_facturer">("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "Hebergement" | "Restaurant" | "Evenement">("all");
+  const [agencyFilter, setAgencyFilter] = useState<"all" | "with_agency" | "direct">("all");
+  const [selectedSpecificAgency, setSelectedSpecificAgency] = useState<string>("all");
+  const [listMode, setListMode] = useState<"flat" | "by_agency">("flat");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedUninvoicedResId, setSelectedUninvoicedResId] = useState<string | null>(null);
+
+  // Réservations hébergement sans facture définitive émise (Règle d'or : 1 réservation = 1 seule facture définitive)
+  const uninvoicedReservations = useMemo(() => {
+    const allRes = hebergementReservations || [];
+    const allFac = factures || [];
+
+    let unbilled = allRes.filter((r) => isReservationUninvoiced(r, allFac));
+
+    if (q.trim()) {
+      const query = q.trim().toLowerCase();
+      unbilled = unbilled.filter((r) => {
+        const cNom = clients?.find((c) => c.id === r.clientId)?.nom || (r as any).clientNom || "";
+        return cNom.toLowerCase().includes(query) || (r.notes || "").toLowerCase().includes(query);
+      });
+    }
+
+    return unbilled
+      .map((r) => {
+        const activeProforma = getActiveProforma(r, allFac);
+        return {
+          ...r,
+          hasActiveProforma: Boolean(activeProforma),
+          activeProforma,
+        };
+      })
+      .sort((a, b) => new Date(b.dateDebut).getTime() - new Date(a.dateDebut).getTime());
+  }, [hebergementReservations, factures, isDircom, userEmail, q, clients]);
+
+  const selectedUninvoicedRes = useMemo(() => {
+    return (
+      uninvoicedReservations.find((r) => r.id === selectedUninvoicedResId) ||
+      uninvoicedReservations[0] ||
+      null
+    );
+  }, [uninvoicedReservations, selectedUninvoicedResId]);
+
   // Configuration de l'établissement dynamique
   const tenantFiscalConfig = useMemo(() => {
     return {
@@ -220,18 +300,9 @@ export default function Financier() {
     };
   }, [config, publicConfig]);
 
-  // Filtres
-  const [q, setQ] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "emise" | "payee" | "annulee" | "retard" | "proforma">("all");
-  const [sourceFilter, setSourceFilter] = useState<"all" | "Hebergement" | "Restaurant" | "Evenement">("all");
-  const [agencyFilter, setAgencyFilter] = useState<"all" | "with_agency" | "direct">("all");
-  const [selectedSpecificAgency, setSelectedSpecificAgency] = useState<string>("all");
-  const [listMode, setListMode] = useState<"flat" | "by_agency">("flat");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<0 | 1>(0);
-
   // Modales
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editingFactureId, setEditingFactureId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -379,9 +450,11 @@ export default function Financier() {
   const clientIdParam = searchParams.get("clientId");
   const list = useMemo(() => {
     let base = (factures || []).filter((f) => {
+      const nom = (f.clientNom || "").toLowerCase();
+      const num = (f.numero || "").toLowerCase();
       const matchQ =
-        f.clientNom.toLowerCase().includes(q.toLowerCase()) ||
-        f.numero.toLowerCase().includes(q.toLowerCase()) ||
+        nom.includes(q.toLowerCase()) ||
+        num.includes(q.toLowerCase()) ||
         (f.agenceVoyage && f.agenceVoyage.toLowerCase().includes(q.toLowerCase())) ||
         (f.clientTelephone && f.clientTelephone.includes(q));
       return matchQ;
@@ -599,6 +672,7 @@ export default function Financier() {
   function openCreateModal() {
     setIsEditing(false);
     setEditingFactureId(null);
+    setModalError(null);
     setFormClient({
       clientId: "",
       clientNom: "",
@@ -629,11 +703,16 @@ export default function Financier() {
   // Ouvrir modal d'édition
   function openEditModal(f: Facture) {
     if (!canModifyInvoice) {
-      alert("Action réservée : Seuls la Direction et l'Administrateur ont le droit de modifier une facture existante.");
+      showToast({
+        severity: "warning",
+        title: "Modification restreinte",
+        description: "Seuls la Direction et l'Administrateur peuvent modifier une facture existante.",
+      });
       return;
     }
     setIsEditing(true);
     setEditingFactureId(f.id);
+    setModalError(null);
     const cli = (clients || []).find(c => c.id === f.clientId || c.nom === f.clientNom);
     setFormClient({
       clientId: f.clientId || cli?.id || "",
@@ -645,87 +724,142 @@ export default function Financier() {
     });
     setFormMeta({
       typeDocument: f.typeDocument || "facture",
-      source: f.source,
+      source: f.source || "Hebergement",
       modePaiement: f.modePaiement || "especes",
-      statut: f.statut,
-      date: f.date ? format(new Date(f.date), "yyyy-MM-dd") : format(new Date(), "yyyy-MM-dd"),
-      dueDate: f.dueDate ? format(new Date(f.dueDate), "yyyy-MM-dd") : "",
-      datePaiement: f.datePaiement ? format(new Date(f.datePaiement), "yyyy-MM-dd") : "",
-      remisePourcentage: f.remisePourcentage || 0,
-      accompte: (f as any).accompte || 0,
+      statut: f.statut || "emise",
+      date: parseSafeDateToYMD(f.date, format(new Date(), "yyyy-MM-dd")),
+      dueDate: parseSafeDateToYMD(f.dueDate, ""),
+      datePaiement: parseSafeDateToYMD(f.datePaiement, ""),
+      remisePourcentage: Number(f.remisePourcentage || 0),
+      accompte: Number((f as any).accompte || 0),
       methodePaiementAccompte: (f as any).methodePaiementAccompte || "especes",
       notes: f.notes || "",
     });
-    setFormLignes(f.lignes && f.lignes.length > 0 ? f.lignes : [{ description: "Prestation", qte: 1, pu: f.totalTTC }]);
+    setFormLignes(
+      f.lignes && f.lignes.length > 0
+        ? f.lignes.map((l) => ({ ...l }))
+        : [{ description: "Prestation", qte: 1, pu: Number(f.totalTTC || 0) }]
+    );
     setModalOpen(true);
   }
 
   // Sauvegarde Facture
   function saveFacture() {
+    setModalError(null);
     if (isEditing && !canModifyInvoice) {
-      alert("Action réservée : Seuls la Direction et l'Administrateur peuvent modifier une facture existante.");
+      setModalError("Action réservée : Seuls la Direction et l'Administrateur peuvent modifier une facture existante.");
       return;
     }
     if (!formClient.clientNom.trim()) {
-      alert("Veuillez renseigner le nom du client");
+      setModalError("Veuillez renseigner le nom du client.");
       return;
     }
     if (formLignes.length === 0) {
-      alert("Veuillez ajouter au moins une ligne de prestation");
+      setModalError("Veuillez ajouter au moins une ligne de prestation.");
+      return;
+    }
+    if (formLignes.some((l) => !String(l.description || "").trim())) {
+      setModalError("Chaque ligne de prestation doit avoir une description.");
       return;
     }
 
+    const safeDate = toSafeIsoDate(formMeta.date, new Date().toISOString())!;
+    const safeDueDate = toSafeIsoDate(formMeta.dueDate, "") ?? "";
+    const safeDatePaiement =
+      formMeta.statut === "payee"
+        ? toSafeIsoDate(formMeta.datePaiement, new Date().toISOString())!
+        : "";
+
+    const sanitizedLignes = formLignes.map((l) => ({
+      ...l,
+      description: String(l.description || "").trim(),
+      qte: Math.max(1, Number(l.qte) || 1),
+      pu: Math.max(0, Number(l.pu) || 0),
+      noteSpeciale: l.noteSpeciale ? String(l.noteSpeciale).trim() : "",
+    }));
+
     const payload: any = {
       typeDocument: formMeta.typeDocument || "facture",
-      clientId: formClient.clientId || undefined,
+      clientId: formClient.clientId || "",
       clientNom: formClient.clientNom.trim(),
-      clientTelephone: formClient.clientTelephone.trim() || undefined,
-      clientEmail: formClient.clientEmail.trim() || undefined,
-      clientAdresse: formClient.clientAdresse.trim() || undefined,
-      agenceVoyage: formClient.agenceVoyage.trim() || undefined,
+      clientTelephone: formClient.clientTelephone.trim(),
+      clientEmail: formClient.clientEmail.trim(),
+      clientAdresse: formClient.clientAdresse.trim(),
+      agenceVoyage: formClient.agenceVoyage.trim(),
       source: formMeta.source,
       modePaiement: formMeta.modePaiement,
       statut: formMeta.statut,
-      date: new Date(formMeta.date).toISOString(),
-      dueDate: formMeta.dueDate ? new Date(formMeta.dueDate).toISOString() : undefined,
-      datePaiement: formMeta.statut === "payee"
-        ? (formMeta.datePaiement ? new Date(formMeta.datePaiement).toISOString() : new Date().toISOString())
-        : undefined,
-      lignes: formLignes.map(l => ({
-        description: l.description,
-        qte: Number(l.qte || 1),
-        pu: Number(l.pu || 0),
-        noteSpeciale: l.noteSpeciale || undefined,
-      })),
+      date: safeDate,
+      dueDate: safeDueDate,
+      datePaiement: safeDatePaiement,
+      lignes: sanitizedLignes,
       sousTotal: formCalculations.rawSubTotal,
       remisePourcentage: formCalculations.remisePct,
       remiseMontant: formCalculations.remiseMontant,
       totalTTC: formCalculations.netTotal,
-      accompte: Number(formMeta.accompte || 0),
+      accompte: Math.max(0, Number(formMeta.accompte) || 0),
       methodePaiementAccompte: formMeta.methodePaiementAccompte || "especes",
-      notes: formMeta.notes.trim() || undefined,
+      notes: formMeta.notes.trim(),
     };
 
     if (isEditing && editingFactureId) {
       const existingFacture = (factures || []).find(x => x.id === editingFactureId);
       if (existingFacture?.reservationId && tenantId) {
         updateTenantDoc(tenantId, "reservations", existingFacture.reservationId, {
-          accompte: Number(formMeta.accompte || 0),
-          methodePaiementAccompte: formMeta.methodePaiementAccompte || "especes",
+          accompte: payload.accompte,
+          methodePaiementAccompte: payload.methodePaiementAccompte,
         }).catch(err => console.warn("Could not sync reservation deposit:", err));
       }
       updateFacture.mutate({ id: editingFactureId, ...payload }, {
         onSuccess: () => {
           setModalOpen(false);
+          setModalError(null);
+          // Si le filtre actif masquerait la facture modifiée, repasser sur "Tous" pour qu'elle reste visible
+          if (statusFilter !== "all") {
+            const isProf = payload.typeDocument === "proforma" || payload.typeDocument === "devis";
+            const wouldHide =
+              (statusFilter === "proforma" && !isProf) ||
+              (statusFilter === "payee" && (isProf || payload.statut !== "payee")) ||
+              (statusFilter === "annulee" && payload.statut !== "annulee") ||
+              (statusFilter === "emise" && (isProf || payload.statut !== "emise")) ||
+              statusFilter === "a_facturer";
+            if (wouldHide) setStatusFilter("all");
+          }
           setSelectedId(editingFactureId);
-        }
+          showToast({
+            severity: "success",
+            title: "Facture modifiée et enregistrée",
+            description: `${existingFacture?.numero || "Document"} · Net : ${formCalculations.netTotal.toLocaleString("fr-FR")} Ar`,
+          });
+        },
+        onError: (err: any) => {
+          console.error("Erreur lors de la modification de la facture:", err);
+          const msg =
+            err?.code === "permission-denied"
+              ? "Accès refusé par le serveur. Vérifiez votre connexion ou vos droits d'accès."
+              : err?.message || "Impossible d'enregistrer les modifications. Veuillez réessayer.";
+          setModalError(msg);
+        },
       });
     } else {
       create.mutate(payload, {
         onSuccess: (f) => {
           setModalOpen(false);
+          setModalError(null);
+          if (statusFilter === "a_facturer") {
+            setStatusFilter("all");
+          }
           setSelectedId(f.id);
-        }
+          showToast({
+            severity: "success",
+            title: "Nouveau document créé",
+            description: `${f.numero} · Net : ${formCalculations.netTotal.toLocaleString("fr-FR")} Ar`,
+          });
+        },
+        onError: (err: any) => {
+          console.error("Erreur lors de la création de la facture:", err);
+          setModalError(err?.message || "Impossible de créer la facture. Veuillez réessayer.");
+        },
       });
     }
   }
@@ -734,7 +868,11 @@ export default function Financier() {
   async function saveTenantSettings() {
     if (!tenantId) return;
     if (!canModifyInvoice) {
-      alert("Action réservée : Seuls la Direction et l'Administrateur peuvent modifier la configuration fiscale.");
+      showToast({
+        severity: "warning",
+        title: "Accès restreint",
+        description: "Seuls la Direction et l'Administrateur peuvent modifier la configuration fiscale.",
+      });
       return;
     }
     try {
@@ -757,12 +895,20 @@ export default function Financier() {
 
       await updateDoc(doc(db, `tenants/${tenantId}/publicConfig/main`), updateData);
       await setDoc(doc(db, `tenants/${tenantId}/config/main`), updateData, { merge: true });
+      await refreshConfig();
       setSettingsOpen(false);
-      alert("Coordonnées et NIF/STAT de l'établissement mis à jour avec succès !");
-      window.location.reload();
+      showToast({
+        severity: "success",
+        title: "Établissement mis à jour",
+        description: "Coordonnées fiscales et modalités de règlement enregistrées.",
+      });
     } catch (err: any) {
       console.error("Erreur mise à jour établissement:", err);
-      alert("Erreur: " + err.message);
+      showToast({
+        severity: "error",
+        title: "Erreur d'enregistrement",
+        description: err?.message || "Impossible de mettre à jour l'établissement.",
+      });
     }
   }
 
@@ -1203,132 +1349,396 @@ export default function Financier() {
         </Box>
       )}
 
-      {/* TABS VIEW */}
-      {!isDircom && (
-        <Tabs value={activeTab} onChange={(_, val) => setActiveTab(val)} sx={{ mb: 2.5, borderBottom: 1, borderColor: "divider" }}>
-          <Tab label="📋 Facturier & Aperçu Pro" sx={{ fontWeight: 700, textTransform: "none" }} />
-          <Tab label="📊 Rapports & Statistiques" sx={{ fontWeight: 700, textTransform: "none" }} />
-        </Tabs>
+      {/* BANNIÈRE RÉSERVATIONS SANS FACTURE */}
+      {uninvoicedReservations.length > 0 && statusFilter !== "a_facturer" && (
+        <Alert
+          severity="warning"
+          sx={{
+            mb: 2.5,
+            borderRadius: 2.5,
+            bgcolor: "#fffbeb",
+            border: "1px solid #fde68a",
+            color: "#92400e",
+            "& .MuiAlert-icon": { color: "#d97706" },
+          }}
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              variant="outlined"
+              onClick={() => {
+                setStatusFilter("a_facturer");
+                if (uninvoicedReservations[0]) setSelectedUninvoicedResId(uninvoicedReservations[0].id);
+              }}
+              sx={{
+                fontWeight: 800,
+                textTransform: "none",
+                borderColor: "#d97706",
+                color: "#b45309",
+                bgcolor: "#fef3c7",
+                "&:hover": { bgcolor: "#fde68a" },
+              }}
+            >
+              Voir les {uninvoicedReservations.length} dossier(s) à facturer
+            </Button>
+          }
+        >
+          <strong>Attention : {uninvoicedReservations.length} réservation(s) sans facture définitive</strong> — Des clients séjournés ou confirmés ne sont pas encore monétisés (ex : {clients?.find(c => c.id === uninvoicedReservations[0]?.clientId)?.nom || (uninvoicedReservations[0] as any)?.clientNom || "Client"}).
+        </Alert>
       )}
 
-      {activeTab === 0 && (
-        <Grid container spacing={2.5}>
-          {/* LEFT: INVOICE LIST */}
-          <Grid item xs={12} lg={5.5}>
-            <Paper sx={{ p: 2, borderRadius: 3, border: "1px solid #e2e8f0" }}>
-              {/* SEARCH & FILTERS */}
+      <Grid container spacing={2.5}>
+        {/* LEFT: INVOICE LIST */}
+        <Grid item xs={12} lg={5.5}>
+          <Paper sx={{ p: 2, borderRadius: 3, border: "1px solid #e2e8f0" }}>
+            {/* TOOLBAR CONTROLS BAR: SEARCH & MODE TOGGLE */}
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
               <TextField
                 size="small"
-                placeholder="Rechercher par numéro, client, agence, tél..."
+                placeholder="Rechercher par n°, client, agence, téléphone..."
                 fullWidth
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 InputProps={{
                   startAdornment: (
                     <InputAdornment position="start">
-                      <Search fontSize="small" color="action" />
+                      <Search fontSize="small" sx={{ color: "#64748b" }} />
                     </InputAdornment>
                   ),
+                  endAdornment: q ? (
+                    <InputAdornment position="end">
+                      <IconButton size="small" onClick={() => setQ("")}>
+                        <Close sx={{ fontSize: 16 }} />
+                      </IconButton>
+                    </InputAdornment>
+                  ) : null,
                 }}
-                sx={{ mb: 1.5 }}
+                sx={{
+                  "& .MuiOutlinedInput-root": {
+                    borderRadius: 2,
+                    bgcolor: "#f8fafc",
+                  },
+                }}
               />
 
-              <Stack direction="row" spacing={0.8} sx={{ mb: 1, flexWrap: "wrap", gap: 0.5 }}>
-                <Chip size="small" label="Tous" onClick={() => setStatusFilter("all")} color={statusFilter === "all" ? "primary" : "default"} variant={statusFilter === "all" ? "filled" : "outlined"} />
-                <Chip size="small" label="📋 Proformas (Devis)" onClick={() => setStatusFilter("proforma")} color={statusFilter === "proforma" ? "warning" : "default"} variant={statusFilter === "proforma" ? "filled" : "outlined"} />
-                <Chip size="small" label="Factures en cours" onClick={() => setStatusFilter("emise")} color={statusFilter === "emise" ? "info" : "default"} variant={statusFilter === "emise" ? "filled" : "outlined"} />
-                <Chip size="small" label="Payée" onClick={() => setStatusFilter("payee")} color={statusFilter === "payee" ? "success" : "default"} variant={statusFilter === "payee" ? "filled" : "outlined"} />
-                <Chip size="small" label="En retard" onClick={() => setStatusFilter("retard")} color={statusFilter === "retard" ? "error" : "default"} variant={statusFilter === "retard" ? "filled" : "outlined"} />
-                <Chip size="small" label="Annulée" onClick={() => setStatusFilter("annulee")} color={statusFilter === "annulee" ? "default" : "default"} variant={statusFilter === "annulee" ? "filled" : "outlined"} />
-              </Stack>
-
-              <Stack direction="row" spacing={0.8} sx={{ mb: 1.5, flexWrap: "wrap", gap: 0.5 }}>
-                <Chip size="small" label="Toutes sources" onClick={() => setSourceFilter("all")} color={sourceFilter === "all" ? "primary" : "default"} variant={sourceFilter === "all" ? "filled" : "outlined"} />
-                <Chip size="small" label="Hébergement" onClick={() => setSourceFilter("Hebergement")} color={sourceFilter === "Hebergement" ? "primary" : "default"} variant={sourceFilter === "Hebergement" ? "filled" : "outlined"} />
-                <Chip size="small" label="Restaurant" onClick={() => setSourceFilter("Restaurant")} color={sourceFilter === "Restaurant" ? "primary" : "default"} variant={sourceFilter === "Restaurant" ? "filled" : "outlined"} />
-                <Chip size="small" label="Événement" onClick={() => setSourceFilter("Evenement")} color={sourceFilter === "Evenement" ? "primary" : "default"} variant={sourceFilter === "Evenement" ? "filled" : "outlined"} />
-              </Stack>
-
-              <Stack direction="row" spacing={0.8} sx={{ mb: 1.5, flexWrap: "wrap", gap: 0.8, alignItems: "center", justifyContent: "space-between" }}>
-                <Stack direction="row" spacing={0.8} sx={{ flexWrap: "wrap", gap: 0.5, alignItems: "center" }}>
-                  <Chip
-                    size="small"
-                    label="Tous types"
-                    onClick={() => {
-                      setAgencyFilter("all");
-                      setSelectedSpecificAgency("all");
-                    }}
-                    color={agencyFilter === "all" ? "secondary" : "default"}
-                    variant={agencyFilter === "all" ? "filled" : "outlined"}
-                  />
-                  <Chip
-                    size="small"
-                    icon={<FlightTakeoff fontSize="small" />}
-                    label="Avec Agence"
-                    onClick={() => setAgencyFilter("with_agency")}
-                    color={agencyFilter === "with_agency" ? "secondary" : "default"}
-                    variant={agencyFilter === "with_agency" ? "filled" : "outlined"}
-                  />
-                  <Chip
-                    size="small"
-                    label="Clients Directs"
-                    onClick={() => {
-                      setAgencyFilter("direct");
-                      setSelectedSpecificAgency("all");
-                    }}
-                    color={agencyFilter === "direct" ? "secondary" : "default"}
-                    variant={agencyFilter === "direct" ? "filled" : "outlined"}
-                  />
-                  {agencyFilter === "with_agency" && knownAgencies.length > 0 && (
-                    <Select
-                      size="small"
-                      value={selectedSpecificAgency}
-                      onChange={(e) => setSelectedSpecificAgency(e.target.value)}
-                      sx={{
-                        height: 28,
-                        fontSize: "0.75rem",
-                        fontWeight: 700,
-                        bgcolor: "#f8fafc",
-                        borderRadius: 2,
-                        "& .MuiSelect-select": { py: 0.4, px: 1 },
-                      }}
-                    >
-                      <MenuItem value="all" sx={{ fontSize: "0.78rem" }}>
-                        Toutes les agences ({knownAgencies.length})
-                      </MenuItem>
-                      {knownAgencies.map((agency) => (
-                        <MenuItem key={agency} value={agency} sx={{ fontSize: "0.78rem" }}>
-                          ✈️ {agency}
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  )}
-                </Stack>
-
-                {/* TOGGLE VUE LISTE vs VUE DOSSIERS PAR AGENCE */}
-                <ToggleButtonGroup
-                  size="small"
-                  value={listMode}
-                  exclusive
-                  onChange={(_, val) => {
-                    if (val) setListMode(val);
+              {/* TOGGLE VUE LISTE vs VUE DOSSIERS */}
+              <ToggleButtonGroup
+                size="small"
+                value={listMode}
+                exclusive
+                onChange={(_, val) => {
+                  if (val) setListMode(val);
+                }}
+                sx={{
+                  height: 38,
+                  bgcolor: "#f8fafc",
+                  borderRadius: 2,
+                  p: 0.3,
+                  border: "1px solid #e2e8f0",
+                }}
+              >
+                <ToggleButton
+                  value="flat"
+                  sx={{
+                    px: 1.2,
+                    py: 0.4,
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                    textTransform: "none",
+                    border: "none",
+                    borderRadius: "6px !important",
+                    "&.Mui-selected": { bgcolor: "#ffffff", color: "#4f46e5", boxShadow: "0 1px 3px rgba(0,0,0,0.1)" },
                   }}
-                  sx={{ height: 28 }}
                 >
-                  <ToggleButton
-                    value="flat"
-                    sx={{ px: 1, py: 0.2, fontSize: "0.72rem", fontWeight: 700, textTransform: "none" }}
-                  >
-                    <ViewList sx={{ fontSize: 16, mr: 0.5 }} /> Liste
-                  </ToggleButton>
-                  <ToggleButton
-                    value="by_agency"
-                    sx={{ px: 1, py: 0.2, fontSize: "0.72rem", fontWeight: 700, textTransform: "none" }}
-                  >
-                    <FolderSpecial sx={{ fontSize: 16, mr: 0.5 }} /> Dossiers Agence
-                  </ToggleButton>
-                </ToggleButtonGroup>
+                  <ViewList sx={{ fontSize: 16, mr: 0.6 }} /> Liste
+                </ToggleButton>
+                <ToggleButton
+                  value="by_agency"
+                  sx={{
+                    px: 1.2,
+                    py: 0.4,
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                    textTransform: "none",
+                    border: "none",
+                    borderRadius: "6px !important",
+                    "&.Mui-selected": { bgcolor: "#ffffff", color: "#4f46e5", boxShadow: "0 1px 3px rgba(0,0,0,0.1)" },
+                  }}
+                >
+                  <FolderSpecial sx={{ fontSize: 16, mr: 0.6 }} /> Dossiers
+                </ToggleButton>
+              </ToggleButtonGroup>
+            </Stack>
+
+            {/* SECTION 1: ÉTAT DU DOCUMENT AVEC ICÔNES ET BADGES */}
+            <Box
+              sx={{
+                mb: 1.5,
+                p: 1.2,
+                borderRadius: 2,
+                bgcolor: "#f8fafc",
+                border: "1px solid #e2e8f0",
+              }}
+            >
+              <Typography
+                variant="caption"
+                sx={{
+                  fontWeight: 800,
+                  color: "#64748b",
+                  textTransform: "uppercase",
+                  letterSpacing: 0.5,
+                  mb: 0.8,
+                  display: "block",
+                  fontSize: "0.68rem",
+                }}
+              >
+                État du Document
+              </Typography>
+              <Stack direction="row" spacing={0.6} sx={{ flexWrap: "wrap", gap: 0.6 }}>
+                {/* TOUS */}
+                <Chip
+                  size="small"
+                  icon={<Receipt sx={{ fontSize: "14px !important" }} />}
+                  label={`Tous (${(factures || []).length})`}
+                  onClick={() => setStatusFilter("all")}
+                  variant={statusFilter === "all" ? "filled" : "outlined"}
+                  color={statusFilter === "all" ? "primary" : "default"}
+                  sx={{ fontWeight: 700, borderRadius: 1.5 }}
+                />
+
+                {/* À FACTURER */}
+                <Chip
+                  size="small"
+                  icon={<WarningAmber sx={{ fontSize: "15px !important", color: statusFilter === "a_facturer" ? "#fff" : "#d97706" }} />}
+                  label={`À facturer (${uninvoicedReservations.length})`}
+                  onClick={() => {
+                    setStatusFilter("a_facturer");
+                    if (!selectedUninvoicedResId && uninvoicedReservations[0]) {
+                      setSelectedUninvoicedResId(uninvoicedReservations[0].id);
+                    }
+                  }}
+                  sx={{
+                    fontWeight: 800,
+                    borderRadius: 1.5,
+                    bgcolor: statusFilter === "a_facturer" ? "#d97706" : "#fef3c7",
+                    color: statusFilter === "a_facturer" ? "#ffffff" : "#92400e",
+                    border: "1px solid #fde68a",
+                    "&:hover": { bgcolor: "#fde68a" },
+                  }}
+                />
+
+                {/* PROFORMAS */}
+                <Chip
+                  size="small"
+                  icon={<Description sx={{ fontSize: "14px !important" }} />}
+                  label={`Proformas (${kpis.countProformas})`}
+                  onClick={() => setStatusFilter("proforma")}
+                  sx={{
+                    fontWeight: 700,
+                    borderRadius: 1.5,
+                    bgcolor: statusFilter === "proforma" ? "#f59e0b" : "#fffbeb",
+                    color: statusFilter === "proforma" ? "#ffffff" : "#b45309",
+                    border: "1px solid #fed7aa",
+                    "&:hover": { bgcolor: "#fed7aa" },
+                  }}
+                />
+
+                {/* EN COURS */}
+                <Chip
+                  size="small"
+                  icon={<HourglassEmpty sx={{ fontSize: "14px !important" }} />}
+                  label={`En cours (${(factures || []).filter(f => !isProformaDocument(f) && f.statut === "emise" && (!f.dueDate || new Date() <= new Date(f.dueDate))).length})`}
+                  onClick={() => setStatusFilter("emise")}
+                  variant={statusFilter === "emise" ? "filled" : "outlined"}
+                  color={statusFilter === "emise" ? "info" : "default"}
+                  sx={{ fontWeight: 700, borderRadius: 1.5 }}
+                />
+
+                {/* PAYÉE */}
+                <Chip
+                  size="small"
+                  icon={<CheckCircle sx={{ fontSize: "14px !important" }} />}
+                  label={`Payée (${kpis.countPaye})`}
+                  onClick={() => setStatusFilter("payee")}
+                  variant={statusFilter === "payee" ? "filled" : "outlined"}
+                  color={statusFilter === "payee" ? "success" : "default"}
+                  sx={{ fontWeight: 700, borderRadius: 1.5 }}
+                />
+
+                {/* EN RETARD */}
+                <Chip
+                  size="small"
+                  icon={<ErrorOutline sx={{ fontSize: "14px !important" }} />}
+                  label={`En retard (${(factures || []).filter(f => !isProformaDocument(f) && f.statut === "emise" && !!f.dueDate && new Date() > new Date(f.dueDate)).length})`}
+                  onClick={() => setStatusFilter("retard")}
+                  variant={statusFilter === "retard" ? "filled" : "outlined"}
+                  color={statusFilter === "retard" ? "error" : "default"}
+                  sx={{ fontWeight: 700, borderRadius: 1.5 }}
+                />
+
+                {/* ANNULÉE */}
+                <Chip
+                  size="small"
+                  icon={<Cancel sx={{ fontSize: "14px !important" }} />}
+                  label={`Annulée (${(factures || []).filter(f => f.statut === "annulee").length})`}
+                  onClick={() => setStatusFilter("annulee")}
+                  variant={statusFilter === "annulee" ? "filled" : "outlined"}
+                  sx={{ fontWeight: 700, borderRadius: 1.5, color: "#64748b" }}
+                />
               </Stack>
+            </Box>
+
+            {/* SECTION 2: SOURCES & CANAL PARTENAIRES */}
+            <Grid container spacing={1} sx={{ mb: 1.5 }}>
+              <Grid item xs={12} sm={6}>
+                <Box
+                  sx={{
+                    p: 1.2,
+                    borderRadius: 2,
+                    bgcolor: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    height: "100%",
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      fontWeight: 800,
+                      color: "#64748b",
+                      textTransform: "uppercase",
+                      letterSpacing: 0.5,
+                      mb: 0.8,
+                      display: "block",
+                      fontSize: "0.68rem",
+                    }}
+                  >
+                    Source de Prestation
+                  </Typography>
+                  <Stack direction="row" spacing={0.5} sx={{ flexWrap: "wrap", gap: 0.5 }}>
+                    <Chip
+                      size="small"
+                      label="Toutes"
+                      onClick={() => setSourceFilter("all")}
+                      color={sourceFilter === "all" ? "primary" : "default"}
+                      variant={sourceFilter === "all" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                    <Chip
+                      size="small"
+                      icon={<Hotel sx={{ fontSize: "13px !important" }} />}
+                      label="Hébergement"
+                      onClick={() => setSourceFilter("Hebergement")}
+                      color={sourceFilter === "Hebergement" ? "primary" : "default"}
+                      variant={sourceFilter === "Hebergement" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                    <Chip
+                      size="small"
+                      icon={<Restaurant sx={{ fontSize: "13px !important" }} />}
+                      label="Restaurant"
+                      onClick={() => setSourceFilter("Restaurant")}
+                      color={sourceFilter === "Restaurant" ? "primary" : "default"}
+                      variant={sourceFilter === "Restaurant" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                    <Chip
+                      size="small"
+                      icon={<EventIcon sx={{ fontSize: "13px !important" }} />}
+                      label="Événement"
+                      onClick={() => setSourceFilter("Evenement")}
+                      color={sourceFilter === "Evenement" ? "primary" : "default"}
+                      variant={sourceFilter === "Evenement" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                  </Stack>
+                </Box>
+              </Grid>
+
+              <Grid item xs={12} sm={6}>
+                <Box
+                  sx={{
+                    p: 1.2,
+                    borderRadius: 2,
+                    bgcolor: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    height: "100%",
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      fontWeight: 800,
+                      color: "#64748b",
+                      textTransform: "uppercase",
+                      letterSpacing: 0.5,
+                      mb: 0.8,
+                      display: "block",
+                      fontSize: "0.68rem",
+                    }}
+                  >
+                    Canal Client
+                  </Typography>
+                  <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexWrap: "wrap", gap: 0.5 }}>
+                    <Chip
+                      size="small"
+                      label="Tous"
+                      onClick={() => {
+                        setAgencyFilter("all");
+                        setSelectedSpecificAgency("all");
+                      }}
+                      color={agencyFilter === "all" ? "secondary" : "default"}
+                      variant={agencyFilter === "all" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                    <Chip
+                      size="small"
+                      icon={<FlightTakeoff sx={{ fontSize: "13px !important" }} />}
+                      label="Agences"
+                      onClick={() => setAgencyFilter("with_agency")}
+                      color={agencyFilter === "with_agency" ? "secondary" : "default"}
+                      variant={agencyFilter === "with_agency" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                    <Chip
+                      size="small"
+                      icon={<Person sx={{ fontSize: "13px !important" }} />}
+                      label="Directs"
+                      onClick={() => {
+                        setAgencyFilter("direct");
+                        setSelectedSpecificAgency("all");
+                      }}
+                      color={agencyFilter === "direct" ? "secondary" : "default"}
+                      variant={agencyFilter === "direct" ? "filled" : "outlined"}
+                      sx={{ fontWeight: 700, borderRadius: 1.5, fontSize: "0.72rem" }}
+                    />
+                    {agencyFilter === "with_agency" && knownAgencies.length > 0 && (
+                      <Select
+                        size="small"
+                        value={selectedSpecificAgency}
+                        onChange={(e) => setSelectedSpecificAgency(e.target.value)}
+                        sx={{
+                          height: 26,
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
+                          bgcolor: "#ffffff",
+                          borderRadius: 1.5,
+                          "& .MuiSelect-select": { py: 0.2, px: 0.8 },
+                        }}
+                      >
+                        <MenuItem value="all" sx={{ fontSize: "0.75rem" }}>
+                          Toutes ({knownAgencies.length})
+                        </MenuItem>
+                        {knownAgencies.map((agency) => (
+                          <MenuItem key={agency} value={agency} sx={{ fontSize: "0.75rem" }}>
+                            ✈️ {agency}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                    )}
+                  </Stack>
+                </Box>
+              </Grid>
+            </Grid>
 
               <Divider sx={{ mb: 1.5 }} />
 
@@ -1472,6 +1882,121 @@ export default function Financier() {
                       );
                     })}
                   </Box>
+                ) : statusFilter === "a_facturer" ? (
+                  uninvoicedReservations.length === 0 ? (
+                    <Box textAlign="center" py={5}>
+                      <CheckCircle sx={{ fontSize: 44, color: "#10b981", mb: 1 }} />
+                      <Typography fontWeight={700} color="#0f172a">
+                        Toutes les réservations sont facturées !
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        Aucun dossier séjourné ou confirmé n'est en attente de facturation.
+                      </Typography>
+                    </Box>
+                  ) : (
+                    uninvoicedReservations.map((r) => {
+                      const isSel = selectedUninvoicedRes?.id === r.id;
+                      const cNom = clients?.find((c) => c.id === r.clientId)?.nom || (r as any).clientNom || "Client";
+                      const dDeb = format(new Date(r.dateDebut), "dd/MM/yyyy");
+                      const dFin = r.dateFin ? format(new Date(r.dateFin), "dd/MM/yyyy") : "-";
+
+                      return (
+                        <Paper
+                          key={r.id}
+                          onClick={() => setSelectedUninvoicedResId(r.id)}
+                          elevation={isSel ? 2 : 0}
+                          sx={{
+                            p: 1.8,
+                            mb: 1.2,
+                            borderRadius: 2.5,
+                            cursor: "pointer",
+                            border: "1px solid",
+                            borderColor: isSel ? "#f59e0b" : "#e2e8f0",
+                            bgcolor: isSel ? "#fffdf5" : "#ffffff",
+                            transition: "all 0.15s ease",
+                            "&:hover": {
+                              borderColor: "#d97706",
+                              bgcolor: "#fffbeb",
+                            },
+                          }}
+                        >
+                          <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
+                            <Box>
+                              <Stack direction="row" alignItems="center" spacing={1}>
+                                <Typography fontWeight={800} color="#0f172a" fontSize="0.95rem">
+                                  {cNom}
+                                </Typography>
+                                <Chip
+                                  size="small"
+                                  icon={(r as any).hasActiveProforma ? <Description sx={{ fontSize: "13px !important" }} /> : <WarningAmber sx={{ fontSize: "13px !important" }} />}
+                                  label={(r as any).hasActiveProforma ? "Proforma Active" : "Sans Facture"}
+                                  sx={{
+                                    height: 22,
+                                    fontSize: "0.68rem",
+                                    fontWeight: 800,
+                                    bgcolor: (r as any).hasActiveProforma ? "#ffedd5" : "#fef3c7",
+                                    color: (r as any).hasActiveProforma ? "#9a3412" : "#92400e",
+                                    border: (r as any).hasActiveProforma ? "1px solid #fed7aa" : "1px solid #fde68a",
+                                  }}
+                                />
+                              </Stack>
+                              <Typography variant="caption" color="text.secondary" display="block" mt={0.5}>
+                                📅 {dDeb} → {dFin} · {r.nbPersonnes || 1} pers.
+                              </Typography>
+                              {(r as any).activeProforma && (
+                                <Typography variant="caption" sx={{ color: "#c2410c", fontWeight: 700, display: "block" }}>
+                                  Proforma : {(r as any).activeProforma.numero} ({(r as any).activeProforma.totalTTC?.toLocaleString('fr-FR')} Ar)
+                                </Typography>
+                              )}
+                              {r.createdBy && (
+                                <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: "0.68rem" }}>
+                                  Enregistré par : {r.createdBy}
+                                </Typography>
+                              )}
+                            </Box>
+                            <Box sx={{ textAlign: "right" }}>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="warning"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  generateInvoiceMutation.mutate(
+                                    { reservation: r, typeDocument: "facture" },
+                                    {
+                                      onSuccess: (newDoc: any) => {
+                                        if (newDoc?.id) {
+                                          setSelectedId(newDoc.id);
+                                          setStatusFilter("all");
+                                          showToast({
+                                            severity: "success",
+                                            title: "Facture officielle générée",
+                                            description: `${newDoc.numero || "Facture"} créée avec succès.`,
+                                          });
+                                        }
+                                      },
+                                      onError: (err: any) => {
+                                        console.error(err);
+                                        showToast({
+                                          severity: "error",
+                                          title: "Erreur de génération",
+                                          description: err?.message || "Erreur lors de la génération de la facture.",
+                                        });
+                                      },
+                                    }
+                                  );
+                                }}
+                                disabled={generateInvoiceMutation.isPending}
+                                sx={{ textTransform: "none", fontWeight: 800, fontSize: "0.75rem", borderRadius: 1.5 }}
+                              >
+                                {(r as any).hasActiveProforma ? "Convertir en Facture" : "Facturer"}
+                              </Button>
+                            </Box>
+                          </Stack>
+                        </Paper>
+                      );
+                    })
+                  )
                 ) : (
                   list.map((f) => {
                     const isSel = selected?.id === f.id;
@@ -1561,7 +2086,124 @@ export default function Financier() {
 
           {/* RIGHT: LIVE INTERACTIVE INVOICE PREVIEW */}
           <Grid item xs={12} lg={6.5}>
-            {!selected ? (
+            {statusFilter === "a_facturer" && selectedUninvoicedRes ? (
+              <Paper sx={{ p: 3, borderRadius: 3, border: "1px solid #fed7aa", bgcolor: "#fffdfa", boxShadow: "0 4px 20px rgba(0,0,0,0.04)" }}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2} flexWrap="wrap" gap={1}>
+                  <Box>
+                    <Stack direction="row" spacing={1} alignItems="center" mb={1}>
+                      <Chip
+                        icon={(selectedUninvoicedRes as any).hasActiveProforma ? <Description sx={{ fontSize: "14px !important" }} /> : <WarningAmber sx={{ fontSize: "14px !important" }} />}
+                        label={(selectedUninvoicedRes as any).hasActiveProforma ? "Devis / Proforma émis (Prêt à convertir)" : "Dossier en attente de facturation"}
+                        size="small"
+                        sx={{
+                          bgcolor: (selectedUninvoicedRes as any).hasActiveProforma ? "#f59e0b" : "#d97706",
+                          color: "#fff",
+                          fontWeight: 800,
+                        }}
+                      />
+                      {(selectedUninvoicedRes as any).activeProforma && (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => {
+                            setSelectedId((selectedUninvoicedRes as any).activeProforma.id);
+                            setStatusFilter("proforma");
+                          }}
+                          sx={{ textTransform: "none", fontSize: "0.72rem", fontWeight: 700, borderColor: "#f59e0b", color: "#b45309" }}
+                        >
+                          Voir Proforma {(selectedUninvoicedRes as any).activeProforma.numero}
+                        </Button>
+                      )}
+                    </Stack>
+                    <Typography variant="h5" fontWeight={900} color="#0f172a">
+                      {clients?.find((c) => c.id === selectedUninvoicedRes.clientId)?.nom || (selectedUninvoicedRes as any).clientNom || "Client"}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      Réservation ID : {selectedUninvoicedRes.id} · Enregistrée par : {selectedUninvoicedRes.createdBy || "Staff"}
+                    </Typography>
+                  </Box>
+                  <Button
+                    variant="contained"
+                    color="primary"
+                    disabled={generateInvoiceMutation.isPending}
+                    onClick={() => {
+                      generateInvoiceMutation.mutate(
+                        { reservation: selectedUninvoicedRes, typeDocument: "facture" },
+                        {
+                          onSuccess: (newDoc: any) => {
+                            if (newDoc?.id) {
+                              setSelectedId(newDoc.id);
+                              setStatusFilter("all");
+                              showToast({
+                                severity: "success",
+                                title: "Facture officielle générée",
+                                description: `${newDoc.numero || "Facture"} prête à imprimer.`,
+                              });
+                            }
+                          },
+                          onError: (err: any) => {
+                            console.error(err);
+                            showToast({
+                              severity: "error",
+                              title: "Erreur de génération",
+                              description: err?.message || "Erreur lors de la génération de la facture.",
+                            });
+                          },
+                        }
+                      );
+                    }}
+                    sx={{ fontWeight: 800, borderRadius: 2, px: 3, py: 1 }}
+                  >
+                    {generateInvoiceMutation.isPending
+                      ? "Génération en cours..."
+                      : (selectedUninvoicedRes as any).hasActiveProforma
+                      ? "Convertir en Facture Officielle"
+                      : "Générer la Facture Officielle"}
+                  </Button>
+                </Stack>
+
+                <Divider sx={{ my: 2 }} />
+
+                <Grid container spacing={2} sx={{ mb: 2 }}>
+                  <Grid item xs={6}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                      Date d'arrivée :
+                    </Typography>
+                    <Typography variant="body2" fontWeight={800} color="#0f172a">
+                      {format(new Date(selectedUninvoicedRes.dateDebut), "dd/MM/yyyy")}
+                    </Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                      Date de départ :
+                    </Typography>
+                    <Typography variant="body2" fontWeight={800} color="#0f172a">
+                      {selectedUninvoicedRes.dateFin ? format(new Date(selectedUninvoicedRes.dateFin), "dd/MM/yyyy") : "-"}
+                    </Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                      Voyageurs :
+                    </Typography>
+                    <Typography variant="body2" fontWeight={800} color="#0f172a">
+                      {selectedUninvoicedRes.nbPersonnes || 1} personne(s)
+                    </Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                      Statut réservation :
+                    </Typography>
+                    <Typography variant="body2" fontWeight={800} color="#15803d">
+                      Confirmée
+                    </Typography>
+                  </Grid>
+                </Grid>
+
+                <Alert severity="info" sx={{ mt: 2, borderRadius: 2 }}>
+                  Cliquez sur <strong>"Générer la Facture Officielle"</strong> pour créer le document comptable avec la numérotation séquentielle automatique (ex: OKA-2026-XXXX), le calcul des taxes et les coordonnées du client.
+                </Alert>
+              </Paper>
+            ) : !selected ? (
               <Paper sx={{ p: 5, textAlign: "center", borderRadius: 3, border: "1px solid #e2e8f0" }}>
                 <Receipt sx={{ fontSize: 48, color: "#94a3b8", mb: 1 }} />
                 <Typography color="text.secondary">Sélectionnez une facture pour afficher son aperçu officiel</Typography>
@@ -1591,12 +2233,58 @@ export default function Financier() {
                     />
                     <Select
                       size="small"
-                      disabled={!canModifyInvoice}
+                      disabled={!canModifyInvoice || updateFacture.isPending || validateProforma.isPending}
                       value={selected.typeDocument || "facture"}
                       onChange={(e) => {
                         if (!canModifyInvoice) return;
                         const newType = e.target.value as "facture" | "proforma" | "devis";
-                        updateFacture.mutate({ id: selected.id, typeDocument: newType });
+                        if (isProformaDocument(selected) && newType === "facture") {
+                          if (
+                            confirm(
+                              `Convertir ${selected.numero} en Facture Définitive officielle ?\n\nUn numéro séquentiel officiel lui sera attribué.`
+                            )
+                          ) {
+                            validateProforma.mutate(
+                              { id: selected.id },
+                              {
+                                onSuccess: (res: any) => {
+                                  showToast({
+                                    severity: "success",
+                                    title: "Facture définitive validée",
+                                    description: `Numéro officiel attribué : ${res?.numero || selected.numero}`,
+                                  });
+                                },
+                                onError: (err: any) => {
+                                  showToast({
+                                    severity: "error",
+                                    title: "Échec de validation",
+                                    description: err?.message || "Impossible de convertir le document.",
+                                  });
+                                },
+                              }
+                            );
+                          }
+                          return;
+                        }
+                        updateFacture.mutate(
+                          { id: selected.id, typeDocument: newType },
+                          {
+                            onSuccess: () => {
+                              showToast({
+                                severity: "success",
+                                title: "Type de document mis à jour",
+                                description: `${selected.numero} enregistré en tant que ${newType === "devis" ? "Devis" : newType === "proforma" ? "Proforma" : "Facture"}.`,
+                              });
+                            },
+                            onError: (err: any) => {
+                              showToast({
+                                severity: "error",
+                                title: "Erreur de modification",
+                                description: err?.message || "Impossible de changer le type de document.",
+                              });
+                            },
+                          }
+                        );
                       }}
                       sx={{
                         height: 31,
@@ -1636,6 +2324,7 @@ export default function Financier() {
                         <Button
                           size="small"
                           variant="contained"
+                          disabled={validateProforma.isPending}
                           startIcon={<CheckCircle />}
                           onClick={() => {
                             if (
@@ -1643,7 +2332,25 @@ export default function Financier() {
                                 `Confirmez-vous la validation de ce devis/proforma ${selected.numero} en Facture Définitive ?\n\nCe document sera désormais comptabilisé dans le chiffre d'affaires officiel et le suivi financier.`
                               )
                             ) {
-                              validateProforma.mutate({ id: selected.id });
+                              validateProforma.mutate(
+                                { id: selected.id },
+                                {
+                                  onSuccess: (res: any) => {
+                                    showToast({
+                                      severity: "success",
+                                      title: "Facture définitive validée",
+                                      description: `${res?.numero || selected.numero} enregistrée dans le chiffre d'affaires officiel.`,
+                                    });
+                                  },
+                                  onError: (err: any) => {
+                                    showToast({
+                                      severity: "error",
+                                      title: "Échec de validation",
+                                      description: err?.message || "Impossible de valider cette proforma.",
+                                    });
+                                  },
+                                }
+                              );
                             }
                           }}
                           sx={{ bgcolor: "#16a34a", "&:hover": { bgcolor: "#15803d" }, fontWeight: 800 }}
@@ -1654,6 +2361,7 @@ export default function Financier() {
                           size="small"
                           variant="outlined"
                           color="success"
+                          disabled={validateProforma.isPending || updateStatut.isPending}
                           startIcon={<CheckCircle />}
                           onClick={async () => {
                             if (
@@ -1661,12 +2369,22 @@ export default function Financier() {
                                 `Confirmez-vous la validation de la proforma ${selected.numero} en Facture Définitive ET son encaissement immédiat ?\n\nLe document deviendra une Facture officielle soldée (Payée) dans la trésorerie et la comptabilité.`
                               )
                             ) {
-                              await updateFacture.mutateAsync({
-                                id: selected.id,
-                                typeDocument: "facture",
-                                statut: "payee",
-                                datePaiement: new Date().toISOString(),
-                              });
+                              try {
+                                const res: any = await validateProforma.mutateAsync({ id: selected.id });
+                                await updateStatut.mutateAsync({ id: selected.id, statut: "payee" });
+                                showToast({
+                                  severity: "success",
+                                  title: "Facture validée et encaissée",
+                                  description: `${res?.numero || selected.numero} soldée avec succès.`,
+                                });
+                              } catch (err: any) {
+                                console.error("Erreur validation & encaissement:", err);
+                                showToast({
+                                  severity: "error",
+                                  title: "Erreur lors de l'encaissement",
+                                  description: err?.message || "Impossible de valider et encaisser ce document.",
+                                });
+                              }
                             }
                           }}
                           sx={{ fontWeight: 700 }}
@@ -1690,8 +2408,29 @@ export default function Financier() {
                         size="small"
                         color="success"
                         variant="outlined"
+                        disabled={updateStatut.isPending}
                         startIcon={<CheckCircle />}
-                        onClick={() => updateStatut.mutate({ id: selected.id, statut: "payee" })}
+                        onClick={() =>
+                          updateStatut.mutate(
+                            { id: selected.id, statut: "payee" },
+                            {
+                              onSuccess: () => {
+                                showToast({
+                                  severity: "success",
+                                  title: "Paiement enregistré",
+                                  description: `Facture ${selected.numero} marquée comme payée.`,
+                                });
+                              },
+                              onError: (err: any) => {
+                                showToast({
+                                  severity: "error",
+                                  title: "Erreur de mise à jour",
+                                  description: err?.message || "Impossible de marquer cette facture comme payée.",
+                                });
+                              },
+                            }
+                          )
+                        }
                       >
                         Marquer Payée
                       </Button>
@@ -1701,9 +2440,28 @@ export default function Financier() {
                         size="small"
                         color="warning"
                         variant="outlined"
+                        disabled={updateStatut.isPending}
                         onClick={() => {
                           if (confirm(`Confirmez-vous l'annulation comptable de la facture ${selected.numero} ?\n\nLe document restera enregistré pour la traçabilité fiscale mais sera retiré du chiffre d'affaires et des créances en attente.`)) {
-                            updateStatut.mutate({ id: selected.id, statut: "annulee" });
+                            updateStatut.mutate(
+                              { id: selected.id, statut: "annulee" },
+                              {
+                                onSuccess: () => {
+                                  showToast({
+                                    severity: "info",
+                                    title: "Facture annulée",
+                                    description: `${selected.numero} archivée pour la piste d'audit légale.`,
+                                  });
+                                },
+                                onError: (err: any) => {
+                                  showToast({
+                                    severity: "error",
+                                    title: "Erreur d'annulation",
+                                    description: err?.message || "Impossible d'annuler cette facture.",
+                                  });
+                                },
+                              }
+                            );
                           }
                         }}
                         sx={{ fontWeight: 700 }}
@@ -1715,10 +2473,26 @@ export default function Financier() {
                       <IconButton
                         size="small"
                         color="error"
+                        disabled={deleteFacture.isPending}
                         title="Supprimer ce devis/proforma (Non comptabilisé)"
                         onClick={() => {
                           if (confirm(`Confirmez-vous la suppression du devis/proforma ${selected.numero} ?`)) {
-                            deleteFacture.mutate(selected.id);
+                            deleteFacture.mutate(selected.id, {
+                              onSuccess: () => {
+                                showToast({
+                                  severity: "info",
+                                  title: "Document supprimé",
+                                  description: `Le devis / proforma ${selected.numero} a été supprimé.`,
+                                });
+                              },
+                              onError: (err: any) => {
+                                showToast({
+                                  severity: "error",
+                                  title: "Suppression impossible",
+                                  description: err?.message || "Impossible de supprimer ce document.",
+                                });
+                              },
+                            });
                           }
                         }}
                       >
@@ -1914,7 +2688,7 @@ export default function Financier() {
                       <Box sx={{ textAlign: "right" }}>Prix Unit.</Box>
                       <Box sx={{ textAlign: "right" }}>Total</Box>
                     </Box>
-                    {selected.lignes.map((l, i) => (
+                    {(selected.lignes || []).map((l, i) => (
                       <Box
                         key={i}
                         sx={{
@@ -1954,7 +2728,7 @@ export default function Financier() {
                       <Stack direction="row" justifyContent="space-between" mb={0.5}>
                         <Typography variant="body2" color="text.secondary">Sous-total brut :</Typography>
                         <Typography variant="body2" fontWeight={600}>
-                          {(selected.sousTotal || selected.lignes.reduce((s, l) => s + l.qte * l.pu, 0)).toLocaleString('fr-FR')} Ar
+                          {(selected.sousTotal || (selected.lignes || []).reduce((s, l) => s + l.qte * l.pu, 0)).toLocaleString('fr-FR')} Ar
                         </Typography>
                       </Stack>
 
@@ -2021,149 +2795,6 @@ export default function Financier() {
             )}
           </Grid>
         </Grid>
-      )}
-
-      {/* TAB 1: RAPPORTS & STATISTIQUES */}
-      {activeTab === 1 && (
-        <Stack spacing={3}>
-          <Paper sx={{ p: 3, borderRadius: 3, border: "1px solid #e2e8f0" }}>
-            <Typography variant="h6" fontWeight={800} mb={2}>
-              Tableau de bord de performance financière
-            </Typography>
-            <Grid container spacing={3}>
-              <Grid item xs={12} md={6}>
-                <Typography variant="subtitle2" fontWeight={700} color="text.secondary" mb={1}>
-                  Fréquentation & Réservations Restaurant (7 derniers jours)
-                </Typography>
-                <ResponsiveContainer width="100%" height={240}>
-                  <LineChart data={restoResa}>
-                    <XAxis dataKey="name" />
-                    <Tooltip content={<CustomTooltip />} />
-                    <Line type="monotone" dataKey="reservations" stroke="#4f46e5" strokeWidth={3} dot={{ r: 4 }} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </Grid>
-
-              <Grid item xs={12} md={6}>
-                <Typography variant="subtitle2" fontWeight={700} color="text.secondary" mb={1}>
-                  Taux d'occupation par chambre (%) — Mois en cours
-                </Typography>
-                <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={occData}>
-                    <XAxis dataKey="name" />
-                    <Tooltip content={<CustomTooltip />} />
-                    <Bar dataKey="taux" fill="#10b981" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </Grid>
-
-              <Grid item xs={12}>
-                <Typography variant="subtitle2" fontWeight={700} color="text.secondary" mb={1}>
-                  Chiffre d'Affaires Encaissé par Activité (Ariary)
-                </Typography>
-                <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={ca}>
-                    <XAxis dataKey="name" />
-                    <Tooltip content={<CustomTooltip />} />
-                    <Bar dataKey="revenus" fill="#6366f1" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </Grid>
-            </Grid>
-          </Paper>
-
-          {/* SECTION: FLUX DE TRÉSORERIE & SORTIES RH */}
-          <Paper sx={{ p: 3, borderRadius: 3, border: "1px solid #e2e8f0" }}>
-            <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }} mb={2}>
-              <Box>
-                <Typography variant="h6" fontWeight={800} color="#0f172a">
-                  Flux de Trésorerie : Entrées vs Sorties d'Exploitation
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Synthèse globale du mois en cours ({format(new Date(), "MMMM yyyy", { locale: fr })})
-                </Typography>
-              </Box>
-              {isRHActive && (
-                <Chip
-                  size="small"
-                  label="Module RH Inclus"
-                  sx={{ bgcolor: "#e0e7ff", color: "#3730a3", fontWeight: 700 }}
-                />
-              )}
-            </Stack>
-
-            <Grid container spacing={2} mb={3}>
-              <Grid item xs={12} sm={6} md={3}>
-                <Paper sx={{ p: 2, borderLeft: "4px solid #10b981", bgcolor: "#f0fdf4" }}>
-                  <Typography variant="caption" fontWeight={700} color="#166534" textTransform="uppercase">
-                    Total Entrées Encaissées
-                  </Typography>
-                  <Typography variant="h5" fontWeight={800} color="#15803d" mt={0.5}>
-                    {cashflowSummary.totalEntrees.toLocaleString('fr-FR')} Ar
-                  </Typography>
-                  <Typography variant="caption" color="#166534">
-                    Factures soldées
-                  </Typography>
-                </Paper>
-              </Grid>
-
-              <Grid item xs={12} sm={6} md={3}>
-                <Paper sx={{ p: 2, borderLeft: "4px solid #f59e0b", bgcolor: "#fffbeb" }}>
-                  <Typography variant="caption" fontWeight={700} color="#92400e" textTransform="uppercase">
-                    Sorties Masse Salariale {isRHActive ? "(RH)" : ""}
-                  </Typography>
-                  <Typography variant="h5" fontWeight={800} color="#b45309" mt={0.5}>
-                    {cashflowSummary.salairesTotalMois.toLocaleString('fr-FR')} Ar
-                  </Typography>
-                  <Typography variant="caption" color="#92400e">
-                    {bulletinsRH.length} salariés ce mois
-                  </Typography>
-                </Paper>
-              </Grid>
-
-              <Grid item xs={12} sm={6} md={3}>
-                <Paper sx={{ p: 2, borderLeft: "4px solid #ef4444", bgcolor: "#fef2f2" }}>
-                  <Typography variant="caption" fontWeight={700} color="#991b1b" textTransform="uppercase">
-                    Acomptes & Avances Versés
-                  </Typography>
-                  <Typography variant="h5" fontWeight={800} color="#b91c1c" mt={0.5}>
-                    {cashflowSummary.avancesPayees.toLocaleString('fr-FR')} Ar
-                  </Typography>
-                  <Typography variant="caption" color="#991b1b">
-                    Avances accordées
-                  </Typography>
-                </Paper>
-              </Grid>
-
-              <Grid item xs={12} sm={6} md={3}>
-                <Paper sx={{ p: 2, borderLeft: `4px solid ${cashflowSummary.soldeNetExploitation >= 0 ? '#4f46e5' : '#ef4444'}`, bgcolor: "#f8fafc" }}>
-                  <Typography variant="caption" fontWeight={700} color="#475569" textTransform="uppercase">
-                    Solde d'Exploitation Net
-                  </Typography>
-                  <Typography variant="h5" fontWeight={800} color={cashflowSummary.soldeNetExploitation >= 0 ? "#4338ca" : "#b91c1c"} mt={0.5}>
-                    {cashflowSummary.soldeNetExploitation.toLocaleString('fr-FR')} Ar
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Entrées — Sorties Salariales
-                  </Typography>
-                </Paper>
-              </Grid>
-            </Grid>
-
-            {/* GRAPHIQUE COMPARATIF ENTRÉES VS CHARGES */}
-            <Typography variant="subtitle2" fontWeight={700} color="text.secondary" mb={1.5}>
-              Ventilation Comparative : Recettes vs Décaissements (Ariary)
-            </Typography>
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={cashflowChartData}>
-                <XAxis dataKey="name" />
-                <Tooltip content={<CustomTooltip />} />
-                <Bar dataKey="montant" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Stack>
-      )}
 
       {/* MODAL CREATION / EDITION FACTURE */}
       <Dialog open={modalOpen} onClose={() => setModalOpen(false)} maxWidth="md" fullWidth>
@@ -2178,6 +2809,11 @@ export default function Financier() {
 
         <DialogContent sx={{ pt: 2.5 }}>
           <Stack spacing={2.5}>
+            {modalError && (
+              <Alert severity="error" onClose={() => setModalError(null)} sx={{ borderRadius: 2 }}>
+                {modalError}
+              </Alert>
+            )}
             {/* SECTION 1: CLIENT & AGENCE */}
             <Box>
               <Typography variant="subtitle2" fontWeight={800} color="#0f172a" mb={1.5}>
@@ -2188,22 +2824,33 @@ export default function Financier() {
                   <Autocomplete
                     freeSolo
                     options={clients || []}
-                    getOptionLabel={(opt) => typeof opt === "string" ? opt : opt.nom}
+                    getOptionLabel={(opt) => (typeof opt === "string" ? opt : opt?.nom || "")}
                     value={formClient.clientNom}
                     onChange={(_, val) => {
                       if (val && typeof val !== "string") {
                         setFormClient({
                           clientId: val.id,
-                          clientNom: val.nom,
+                          clientNom: val.nom || "",
                           clientTelephone: val.telephone || "",
                           clientEmail: val.email || "",
                           clientAdresse: val.adresse || "",
                           agenceVoyage: val.agenceVoyage || "",
                         });
+                      } else if (typeof val === "string") {
+                        setFormClient((prev) => ({ ...prev, clientNom: val }));
                       }
                     }}
-                    onInputChange={(_, newInputValue) => {
-                      setFormClient(prev => ({ ...prev, clientNom: newInputValue }));
+                    onInputChange={(_, newInputValue, reason) => {
+                      if (reason === "input" || reason === "clear") {
+                        const matched = (clients || []).find(
+                          (c) => (c.nom || "").trim().toLowerCase() === newInputValue.trim().toLowerCase()
+                        );
+                        setFormClient((prev) => ({
+                          ...prev,
+                          clientNom: newInputValue,
+                          clientId: matched ? matched.id : "",
+                        }));
+                      }
                     }}
                     renderInput={(params) => (
                       <TextField
@@ -2466,11 +3113,19 @@ export default function Financier() {
                           type="number"
                           label="Qté"
                           fullWidth
-                          value={ligne.qte}
+                          value={Number.isFinite(ligne.qte) ? ligne.qte : ""}
                           inputProps={{ min: 1 }}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value || "1", 10);
+                            const raw = e.target.value;
+                            const val = raw === "" ? ("" as any) : Math.max(1, parseInt(raw, 10) || 1);
                             setFormLignes(prev => prev.map((l, i) => i === idx ? { ...l, qte: val } : l));
+                          }}
+                          onBlur={() => {
+                            setFormLignes(prev =>
+                              prev.map((l, i) =>
+                                i === idx ? { ...l, qte: Math.max(1, Number(l.qte) || 1) } : l
+                              )
+                            );
                           }}
                         />
                       </Grid>
@@ -2481,17 +3136,26 @@ export default function Financier() {
                           type="number"
                           label="Prix Unitaire (Ar)"
                           fullWidth
-                          value={ligne.pu}
+                          value={Number.isFinite(ligne.pu) ? ligne.pu : ""}
+                          inputProps={{ min: 0 }}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value || "0", 10);
+                            const raw = e.target.value;
+                            const val = raw === "" ? ("" as any) : Math.max(0, parseFloat(raw) || 0);
                             setFormLignes(prev => prev.map((l, i) => i === idx ? { ...l, pu: val } : l));
+                          }}
+                          onBlur={() => {
+                            setFormLignes(prev =>
+                              prev.map((l, i) =>
+                                i === idx ? { ...l, pu: Math.max(0, Number(l.pu) || 0) } : l
+                              )
+                            );
                           }}
                         />
                       </Grid>
 
                       <Grid item xs={10} sm={2}>
                         <Typography variant="body2" fontWeight={800} color="#4f46e5" textAlign="right">
-                          {(ligne.qte * ligne.pu).toLocaleString('fr-FR')} Ar
+                          {((Number(ligne.qte) || 0) * (Number(ligne.pu) || 0)).toLocaleString('fr-FR')} Ar
                         </Typography>
                       </Grid>
 
@@ -2913,6 +3577,8 @@ export default function Financier() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {ToastContainer}
     </Box>
   );
 }

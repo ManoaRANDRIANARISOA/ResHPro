@@ -5,6 +5,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { handleDemo } from "./routes/demo";
 import usersRouter from "./routes/users";
+import superadminRouter from "./routes/superadmin";
 
 export function createServer() {
   const app = express();
@@ -82,6 +83,7 @@ export function createServer() {
 
   app.get("/api/demo", handleDemo);
   app.use("/api/users", usersRouter);
+  app.use("/api/superadmin", superadminRouter);
 
   return app;
 }
