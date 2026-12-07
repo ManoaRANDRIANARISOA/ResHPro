@@ -1,21 +1,19 @@
 import { initializeApp, cert } from "firebase-admin/app";
-import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { getFirestore } from "firebase-admin/firestore";
 import * as dotenv from "dotenv";
+import { requireScriptGuard } from "./_guard";
 
 dotenv.config();
 
-let credential;
-try {
-  credential = cert("./service-account.json");
-} catch (error) {
-  console.error("Veuillez placer le fichier service-account.json à la racine du projet.");
-  process.exit(1);
-}
+const guard = requireScriptGuard({ scriptName: "seed-demo" });
 
-// Check if already initialized to avoid errors
 try {
-  initializeApp({ credential });
-} catch(e) {}
+  if (guard.isEmulator) {
+    initializeApp({ projectId: guard.projectId });
+  } else {
+    initializeApp({ credential: cert((guard.serviceAccount ?? "./service-account.json") as any) });
+  }
+} catch {}
 
 const db = getFirestore();
 const tenantId = "demo";
@@ -120,4 +118,7 @@ async function seed() {
   process.exit(0);
 }
 
-seed().catch(console.error);
+seed().catch((err) => {
+  console.error("❌ Erreur seed-demo:", err);
+  process.exit(1);
+});

@@ -1,8 +1,11 @@
 import { initializeApp, cert } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import * as dotenv from "dotenv";
+import { requireScriptGuard } from "./_guard";
 
 dotenv.config();
+
+const guard = requireScriptGuard({ scriptName: "seed-long-term-demo" });
 
 // SÉCURITÉ ABSOLUE : Vérification du tenant cible
 const TARGET_TENANT = "demo";
@@ -12,8 +15,12 @@ if (TARGET_TENANT !== "demo") {
 }
 
 try {
-  initializeApp({ credential: cert("./service-account.json") });
-} catch (e) {}
+  if (guard.isEmulator) {
+    initializeApp({ projectId: guard.projectId });
+  } else {
+    initializeApp({ credential: cert((guard.serviceAccount ?? "./service-account.json") as any) });
+  }
+} catch {}
 
 const db = getFirestore();
 

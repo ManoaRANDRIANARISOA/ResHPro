@@ -1,0 +1,92 @@
+import http from "node:http";
+import os from "node:os";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { createServer } from "./index";
+
+function requestApp(
+  server: http.Server,
+  method: string,
+  reqPath: string,
+  body?: unknown
+): Promise<{ status: number; body: any; text: string }> {
+  return new Promise((resolve, reject) => {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      reject(new Error("Invalid server address"));
+      return;
+    }
+    const payload = body !== undefined ? JSON.stringify(body) : undefined;
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: addr.port,
+        path: reqPath,
+        method,
+        headers: payload
+          ? {
+              "Content-Type": "application/json",
+              "Content-Length": Buffer.byteLength(payload),
+            }
+          : undefined,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let parsed: any = text;
+          try {
+            parsed = JSON.parse(text);
+          } catch {}
+          resolve({ status: res.statusCode || 0, body: parsed, text });
+        });
+      }
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+describe("Lot 0 — Express Server Isolation (M18 & firebaseAdmin lazy)", () => {
+  let server: http.Server | null = null;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+    }
+  });
+
+  it("ne monte plus /api/update-mock et répond 200 sur /api/ping même sans service-account.json", async () => {
+    const prevKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+    const prevFsEmu = process.env.FIRESTORE_EMULATOR_HOST;
+    const prevAuthEmu = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+    delete process.env.FIRESTORE_EMULATOR_HOST;
+    delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    vi.spyOn(process, "cwd").mockReturnValue(os.tmpdir());
+
+    try {
+      const app = createServer();
+      server = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, "127.0.0.1", () => resolve(s));
+      });
+
+      const pingRes = await requestApp(server, "GET", "/api/ping");
+      expect(pingRes.status).toBe(200);
+      expect(pingRes.body).toHaveProperty("message");
+
+      const mockRes = await requestApp(server, "POST", "/api/update-mock", {
+        collection: "clients",
+        data: [],
+      });
+      expect(mockRes.status).toBe(404);
+    } finally {
+      if (prevKey !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_KEY = prevKey;
+      if (prevFsEmu !== undefined) process.env.FIRESTORE_EMULATOR_HOST = prevFsEmu;
+      if (prevAuthEmu !== undefined) process.env.FIREBASE_AUTH_EMULATOR_HOST = prevAuthEmu;
+    }
+  });
+});

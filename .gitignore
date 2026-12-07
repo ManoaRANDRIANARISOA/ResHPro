@@ -30,3 +30,11 @@ dist-ssr
 .env
 
 service-account.json
+service-account*.json
+
+# Client data exports, invoices & local audit reports
+oka-lodge-export.json
+docs/facture_abonnement_*.html
+docs/Facture*.pdf
+audit sonus/
+

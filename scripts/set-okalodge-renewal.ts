@@ -1,20 +1,19 @@
 import { initializeApp, cert } from "firebase-admin/app";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import * as dotenv from "dotenv";
+import { requireScriptGuard } from "./_guard";
 
 dotenv.config();
 
-let credential;
-try {
-  credential = cert("./service-account.json");
-} catch (error) {
-  console.error("service-account.json introuvable");
-  process.exit(1);
-}
+const guard = requireScriptGuard({ scriptName: "set-okalodge-renewal" });
 
 try {
-  initializeApp({ credential });
-} catch (e) {}
+  if (guard.isEmulator) {
+    initializeApp({ projectId: guard.projectId });
+  } else {
+    initializeApp({ credential: cert((guard.serviceAccount ?? "./service-account.json") as any) });
+  }
+} catch {}
 
 const db = getFirestore();
 

@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "reshpro-staging",
+    "staging": "reshpro-staging"
+  }
+}

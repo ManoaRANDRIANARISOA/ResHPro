@@ -1,5 +1,10 @@
 import { initializeApp } from "firebase/app";
-import { getFirestore, enableIndexedDbPersistence } from "firebase/firestore";
+import { getAuth, connectAuthEmulator } from "firebase/auth";
+import {
+  getFirestore,
+  enableIndexedDbPersistence,
+  connectFirestoreEmulator,
+} from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -17,6 +22,21 @@ const app = initializeApp(firebaseConfig);
 
 // Initialize Cloud Firestore and get a reference to the service
 const db = getFirestore(app);
+
+const globalWithEmulatorFlag = globalThis as typeof globalThis & {
+  __reshproEmulatorsConnected?: boolean;
+};
+
+if (
+  import.meta.env.VITE_USE_FIREBASE_EMULATORS === "true" &&
+  !globalWithEmulatorFlag.__reshproEmulatorsConnected
+) {
+  connectFirestoreEmulator(db, "127.0.0.1", 8080);
+  connectAuthEmulator(getAuth(app), "http://127.0.0.1:9099", {
+    disableWarnings: true,
+  });
+  globalWithEmulatorFlag.__reshproEmulatorsConnected = true;
+}
 
 // Enable offline persistence
 try {
