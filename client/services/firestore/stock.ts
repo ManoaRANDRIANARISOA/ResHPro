@@ -3,21 +3,27 @@ import { StockProduit } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
-import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
+import { fetchCollection, fetchDoc, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
+import { limit, where } from "firebase/firestore";
+import { FicheTechnique } from "@shared/fiche-technique";
 
 export const stockKeys = {
   all: (tenantId?: string | null, uid?: string | null) =>
     tenantKey(tenantId, uid, "stock"),
 };
 
-export function useStockProduits() {
+export function useStockProduits(options?: { includeArchived?: boolean }) {
   const { tenantId } = useTenant();
   const { user } = useAuth();
+  const includeArchived = Boolean(options?.includeArchived);
   return useQuery({
-    queryKey: stockKeys.all(tenantId, user?.uid),
+    queryKey: includeArchived
+      ? [...stockKeys.all(tenantId, user?.uid), "includeArchived"]
+      : stockKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
-      return fetchCollection<StockProduit>(tenantId, "stock");
+      const rows = await fetchCollection<StockProduit>(tenantId, "stock");
+      return includeArchived ? rows : rows.filter((p) => !p.archivedAt);
     },
     enabled: !!tenantId,
   });
@@ -54,6 +60,53 @@ export function useUpdateStockProduit() {
   });
 }
 
+export async function executeDeleteOrArchiveStockProduit(
+  tenantId: string,
+  id: string,
+  archivedBy?: string
+): Promise<{ id: string; action: "archived" | "deleted" }> {
+  const current = await fetchDoc<StockProduit>(tenantId, "stock", id);
+  let hasReferences =
+    Boolean(current && Number(current.stockTheorique || 0) > 0) ||
+    Boolean(current?.pertesJustifiees && current.pertesJustifiees.length > 0);
+
+  if (!hasReferences) {
+    try {
+      const mvtMatch = await fetchCollection<any>(
+        tenantId,
+        "mouvements-stock",
+        where("produitId", "==", id),
+        limit(1)
+      );
+      if (mvtMatch.length > 0) hasReferences = true;
+    } catch {
+      // Ignorer si le rôle courant ne lit pas le journal des mouvements
+    }
+  }
+
+  if (!hasReferences) {
+    try {
+      const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
+      if (fiches.some((f) => f.ingredients?.some((ing) => ing.produitId === id))) {
+        hasReferences = true;
+      }
+    } catch {
+      // Ignorer si le rôle courant (ex. hébergement) ne lit pas fiches-techniques
+    }
+  }
+
+  if (hasReferences) {
+    await updateTenantDoc(tenantId, "stock", id, {
+      archivedAt: new Date().toISOString(),
+      ...(archivedBy ? { archivedBy } : {}),
+    });
+    return { id, action: "archived" };
+  }
+
+  await deleteTenantDoc(tenantId, "stock", id);
+  return { id, action: "deleted" };
+}
+
 export function useDeleteStockProduit() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
@@ -61,8 +114,11 @@ export function useDeleteStockProduit() {
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      await deleteTenantDoc(tenantId, "stock", id);
-      return true;
+      return executeDeleteOrArchiveStockProduit(
+        tenantId,
+        id,
+        user?.email || user?.uid || undefined
+      );
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: stockKeys.all(tenantId, user?.uid) }),
   });

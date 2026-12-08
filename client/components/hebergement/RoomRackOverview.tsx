@@ -31,7 +31,7 @@ import {
   addDays,
 } from "date-fns";
 import { fr } from "date-fns/locale";
-import type { Chambre, Reservation, Client, Facture, ChambreMaintenance } from "@shared/api";
+import { isRoomInMaintenanceDuring, type Chambre, type Reservation, type Client, type Facture, type ChambreMaintenance } from "@shared/api";
 import {
   toHotelYMD,
   formatHotelDateShort,
@@ -145,17 +145,11 @@ export function RoomRackOverview({
     };
   }, [isFullScreen]);
 
-  // Déterminer la maintenance pour une chambre et une date
+  // Déterminer la maintenance pour une chambre et une date (unifié via shared/api isRoomInMaintenanceDuring — E26)
   const isRoomInMaintenance = useCallback(
-    (roomId: string, cellDate: Date) => {
+    (room: Chambre, cellDate: Date) => {
       const cellYMD = toHotelYMD(cellDate);
-      return (maintenance || []).some((m: any) => {
-        if (m.chambreId !== roomId) return false;
-        const sYMD = toHotelYMD(m.dateDebut || m.start);
-        let eYMD = toHotelYMD(m.dateFin || m.end);
-        if (!eYMD || eYMD <= sYMD) eYMD = addDaysToYMD(sYMD, 1);
-        return cellYMD >= sYMD && cellYMD < eYMD;
-      });
+      return isRoomInMaintenanceDuring(room, maintenance, cellYMD, addDaysToYMD(cellYMD, 1));
     },
     [maintenance]
   );
@@ -172,7 +166,7 @@ export function RoomRackOverview({
   // Calcul exact du statut et couleur de cellule selon la charte ResHPro
   const getCellStatusInfo = useCallback(
     (room: Chambre, cellDate: Date) => {
-      if (room.statut === "maintenance" || isRoomInMaintenance(room.id, cellDate)) {
+      if (isRoomInMaintenance(room, cellDate)) {
         return {
           status: "maintenance" as const,
           label: "Hors service",

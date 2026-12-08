@@ -71,6 +71,7 @@ import {
   sortChambres,
   getReservationRoomInterval,
   isRoomReservedDuring,
+  findPotentialDuplicateClients,
 } from "@/services/api";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -91,7 +92,9 @@ import {
   isOfficialInvoice,
   isProformaDocument,
   isReservationUninvoiced,
+  isRoomInMaintenanceDuring,
 } from "@shared/api";
+import { validateReservationStays } from "@shared/domain/hebergementAvailability";
 import {
   toHotelYMD,
   toHotelStorageISO,
@@ -199,7 +202,7 @@ export default function GestionChambres() {
   const update = useUpdateHebergementReservation();
   const create = useCreateHebergementReservation();
   const { data: clients } = useClients();
-  const { data: rawRooms } = useChambres();
+  const { data: rawRooms } = useChambres({ includeArchived: true });
   const { role, isDircom } = useRBAC();
   const { user } = useAuth();
   const userEmail = (user?.email || "").toLowerCase();
@@ -257,6 +260,7 @@ export default function GestionChambres() {
   };
 
   const rooms = useMemo(() => sortChambres(rawRooms || []), [rawRooms]);
+  const activeRooms = useMemo(() => rooms.filter((r) => !r.archivedAt), [rooms]);
 
   // Ouvrir automatiquement le modal de création si demandé via l’URL
   useEffect(() => {
@@ -606,6 +610,8 @@ export default function GestionChambres() {
               reservations={list || []}
               chambres={rooms || []}
               maintenance={maintenance || []}
+              checkInHour={config?.checkInHour}
+              checkOutHour={config?.checkOutHour}
               highlightedReservationId={hoveredReservationId || open?.id || null}
               onSelectReservation={(r) => handleOpenReservation(r)}
               onCellClick={(_chambreId, _date, r) => {
@@ -1117,7 +1123,10 @@ export default function GestionChambres() {
               rooms={rooms || []}
               maintenance={maintenance || []}
               onClose={() => setOpen(null)}
-              onSave={(p) => update.mutate(p as any, { onSuccess: () => setOpen(null) })}
+              onSave={async (p) => {
+                await update.mutateAsync(p as any);
+                setOpen(null);
+              }}
               isDircom={false}
               userEmail={userEmail}
             />
@@ -1140,7 +1149,7 @@ export default function GestionChambres() {
         <DialogContent>
           <CreateReservationForm
             reservations={list || []}
-            rooms={rooms || []}
+            rooms={activeRooms}
             maintenance={maintenance || []}
             onClose={() => {
               setCreateModalOpen(false);
@@ -1152,17 +1161,14 @@ export default function GestionChambres() {
             initialDate={preselectedDate}
             isDircom={isDircom}
             userEmail={userEmail}
-            onCreate={(payload) => {
-              create.mutate(
-                { ...payload, ...(isDircom && userEmail ? { createdBy: userEmail } : {}) },
-                {
-                  onSuccess: () => {
-                    setCreateModalOpen(false);
-                    setPreselectedRoomId(undefined);
-                    setPreselectedDate(undefined);
-                  },
-                }
-              );
+            onCreate={async (payload) => {
+              await create.mutateAsync({
+                ...payload,
+                ...(isDircom && userEmail ? { createdBy: userEmail } : {}),
+              });
+              setCreateModalOpen(false);
+              setPreselectedRoomId(undefined);
+              setPreselectedDate(undefined);
             }}
           />
         </DialogContent>
@@ -1228,7 +1234,7 @@ function CreateReservationForm({
   rooms: Chambre[];
   maintenance: ChambreMaintenance[];
   onClose: () => void;
-  onCreate: (payload: any) => void;
+  onCreate: (payload: any) => Promise<unknown>;
   initialClientId?: string;
   initialRoomId?: string;
   initialDate?: Date;
@@ -1288,19 +1294,26 @@ function CreateReservationForm({
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const weekStart = startOfWeek(modalDateRef, { weekStartsOn: 1 });
   const weekDays = eachDayOfInterval({ start: weekStart, end: addDays(weekStart, 13) });
 
   function isRoomAvailable(chambreId: string, date: Date) {
     const nextDay = addDays(date, 1);
-    const inMaint = maintenance.some(
-      (m) =>
-        m.chambreId === chambreId &&
-        new Date(m.dateDebut || (m as any).start) < nextDay &&
-        new Date(m.dateFin || (m as any).end) > date
-    );
-    if (inMaint) return false;
+    const chambre = rooms.find((c) => c.id === chambreId);
+    const dateYMD = toHotelYMD(date);
+    const nextDayYMD = toHotelYMD(nextDay);
+    if (
+      isRoomInMaintenanceDuring(
+        chambre || { id: chambreId, statut: "libre" },
+        maintenance,
+        dateYMD,
+        nextDayYMD
+      )
+    ) {
+      return false;
+    }
     const hasConflict = reservations.some((r) => isRoomReservedDuring(r, chambreId, date, nextDay));
     return !hasConflict;
   }
@@ -1352,10 +1365,13 @@ function CreateReservationForm({
         const targetEnd = addDays(date, 1);
         const days = eachDayOfInterval({ start: current.start, end: date });
         const allFree = days.every((d) => isRoomAvailable(chambreId, d));
-        // Vérifie aussi qu'on ne chevauche pas un autre segment
+        const curStartYMD = toHotelYMD(current.start);
+        const targetEndYMD = toHotelYMD(targetEnd);
         const overlapOther = ranges.some((r, i) => {
           if (i === activeIdx) return false;
-          return date >= r.start && date < r.end;
+          const rStartYMD = toHotelYMD(r.start);
+          const rEndYMD = toHotelYMD(r.end);
+          return rStartYMD < targetEndYMD && rEndYMD > curStartYMD;
         });
         if (allFree && !overlapOther) {
           newRanges[activeIdx] = { start: current.start, end: targetEnd };
@@ -1369,11 +1385,19 @@ function CreateReservationForm({
         }
         return { ...prev, [chambreId]: newRanges };
       } else {
-        // Clic avant le début : étend le début du segment actif
+        // Clic avant le début : étend le début du segment actif (bloque tout saut par-dessus un autre segment)
         const currentLastDay = addDays(current.end, -1);
         const days = eachDayOfInterval({ start: date, end: currentLastDay });
         const allFree = days.every((d) => isRoomAvailable(chambreId, d));
-        if (allFree) {
+        const dYMD = toHotelYMD(date);
+        const curEndYMD = toHotelYMD(current.end);
+        const overlapOther = ranges.some((r, i) => {
+          if (i === activeIdx) return false;
+          const rStartYMD = toHotelYMD(r.start);
+          const rEndYMD = toHotelYMD(r.end);
+          return rStartYMD < curEndYMD && rEndYMD > dYMD;
+        });
+        if (allFree && !overlapOther) {
           newRanges[activeIdx] = { start: date, end: current.end };
         } else {
           const alreadyIn = ranges.some((r) => date >= r.start && date < r.end);
@@ -1389,7 +1413,6 @@ function CreateReservationForm({
 
   function getCellColor(chambreId: string, date: Date) {
     const chambre = rooms.find((c) => c.id === chambreId);
-    if (chambre?.statut === "maintenance") return "#9E9E9E";
 
     // Multi-séjours : vérifie si la date est dans l'une des plages sélectionnées
     const ranges = selectedRoomsMap[chambreId];
@@ -1408,13 +1431,18 @@ function CreateReservationForm({
     }
 
     const nextDay = addDays(date, 1);
-    const inMaint = maintenance.some(
-      (m) =>
-        m.chambreId === chambreId &&
-        new Date(m.dateDebut || (m as any).start) < nextDay &&
-        new Date(m.dateFin || (m as any).end) > date
-    );
-    if (inMaint) return "#9E9E9E";
+    const dateYMD = toHotelYMD(date);
+    const nextDayYMD = toHotelYMD(nextDay);
+    if (
+      isRoomInMaintenanceDuring(
+        chambre || { id: chambreId, statut: "libre" },
+        maintenance,
+        dateYMD,
+        nextDayYMD
+      )
+    ) {
+      return "#9E9E9E";
+    }
 
     const conflict = reservations.find((r) => isRoomReservedDuring(r, chambreId, date, nextDay));
     if (conflict) {
@@ -1451,107 +1479,126 @@ function CreateReservationForm({
 
   async function handleCreate() {
     if (!isValid || isSubmitting) return;
+    setSubmitError(null);
     setIsSubmitting(true);
 
-    let clientId = form.clientId;
+    try {
+      // Calculer les séjours candidats d'abord pour valider la disponibilité avant toute création client
+      const candidateStays: Array<{ chambreId: string; dateDebut: string; dateFin: string }> = [];
+      for (const [rId, ranges] of selectedRoomEntries) {
+        for (const range of ranges) {
+          candidateStays.push({
+            chambreId: rId,
+            dateDebut: toHotelStorageISO(range.start),
+            dateFin: toHotelStorageISO(range.end),
+          });
+        }
+      }
+      const stayCheck = validateReservationStays(candidateStays, reservations, maintenance, rooms);
+      if (!stayCheck.ok) {
+        setSubmitError(stayCheck.errors[0]);
+        return;
+      }
 
-    if (!clientId && form.clientNom) {
-      const cleanNom = form.clientNom.trim();
-      const existingClient = (clients || []).find(
-        (c) => c.nom.trim().toLowerCase() === cleanNom.toLowerCase()
-      );
-      if (existingClient) {
-        clientId = existingClient.id;
-      } else {
-        try {
+      let clientId = form.clientId;
+
+      if (!clientId && form.clientNom) {
+        const cleanNom = form.clientNom.trim();
+        const { exactMatch } = findPotentialDuplicateClients(
+          { nom: cleanNom, telephone: form.clientTelephone.trim() },
+          clients || []
+        );
+        if (exactMatch) {
+          clientId = exactMatch.id;
+        } else {
           const newClient = await createClient.mutateAsync({
             nom: cleanNom,
             telephone: form.clientTelephone.trim() || undefined,
             agenceVoyage: form.clientAgenceVoyage.trim() || undefined,
             origine: form.clientOrigine.trim() || undefined,
+            forceCreate: true,
             ...(isDircom && userEmail ? { createdBy: userEmail } : {}),
           });
           clientId = newClient.id;
-        } catch (error) {
-          console.error("Erreur lors de la création du client:", error);
-          setIsSubmitting(false);
-          return;
+        }
+      } else if (clientId) {
+        const existingClient = clients?.find((c) => c.id === clientId);
+        if (existingClient) {
+          const updates: Partial<Client> = {};
+          if (form.clientTelephone !== (existingClient.telephone || "")) updates.telephone = form.clientTelephone;
+          if (form.clientAgenceVoyage !== (existingClient.agenceVoyage || "")) updates.agenceVoyage = form.clientAgenceVoyage;
+          if (form.clientOrigine !== (existingClient.origine || "")) updates.origine = form.clientOrigine;
+          if (Object.keys(updates).length > 0) {
+            updateClient.mutate({ id: clientId, ...updates });
+          }
         }
       }
-    } else if (clientId) {
-      const existingClient = clients?.find((c) => c.id === clientId);
-      if (existingClient) {
-        const updates: Partial<Client> = {};
-        if (form.clientTelephone !== (existingClient.telephone || "")) updates.telephone = form.clientTelephone;
-        if (form.clientAgenceVoyage !== (existingClient.agenceVoyage || "")) updates.agenceVoyage = form.clientAgenceVoyage;
-        if (form.clientOrigine !== (existingClient.origine || "")) updates.origine = form.clientOrigine;
-        if (Object.keys(updates).length > 0) {
-          updateClient.mutate({ id: clientId, ...updates });
+
+      // Calculer les dates globales, séjours et détails par chambre (multi-séjours)
+      const details: ReservationChambreDetail[] = [];
+      const allStays: Stay[] = [];
+      let globalStart: Date | null = null;
+      let globalEnd: Date | null = null;
+      const roomIds: string[] = [];
+
+      for (const [rId, ranges] of selectedRoomEntries) {
+        roomIds.push(rId);
+        const ch = rooms.find((c) => c.id === rId);
+        // Trier les plages par date de début
+        const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
+        for (const range of sortedRanges) {
+          const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
+          details.push({
+            chambreId: rId,
+            dateDebut: toHotelStorageISO(range.start),
+            dateFin: toHotelStorageISO(range.end),
+            nuits: nights,
+            tarifBase: ch?.tarif_base || 0,
+          });
+          allStays.push({
+            id: generateUniqueStayId(),
+            chambreId: rId,
+            dateDebut: toHotelStorageISO(range.start),
+            dateFin: toHotelStorageISO(range.end),
+            nuits: nights,
+            statut: form.statut,
+            nbPersonnes: form.nbPersonnes,
+            tarifBase: ch?.tarif_base || 0,
+            packId: selectedPack?.id,
+            packNom: selectedPack?.nom,
+            packPrix: selectedPack?.prix,
+            packTypeCalcul: selectedPack?.typeCalcul,
+          });
+          if (!globalStart || range.start < globalStart) globalStart = range.start;
+          if (!globalEnd || range.end > globalEnd) globalEnd = range.end;
         }
       }
+
+      const finalStatut = (Number(form.accompte || 0) > 0 && form.statut === "en_attente") ? "confirmee" : form.statut;
+
+      await onCreate({
+        clientId,
+        chambreIds: roomIds,
+        chambreId: roomIds[0] || "",
+        chambresDetails: details,
+        stays: allStays,
+        dateDebut: globalStart ? toHotelStorageISO(globalStart) : toHotelStorageISO(new Date()),
+        dateFin: globalEnd ? toHotelStorageISO(globalEnd) : toHotelStorageISO(addDays(new Date(), 1)),
+        nbPersonnes: form.nbPersonnes,
+        statut: finalStatut,
+        packId: selectedPack?.id,
+        packNom: selectedPack?.nom,
+        packPrix: selectedPack?.prix,
+        packTypeCalcul: selectedPack?.typeCalcul,
+        accompte: form.accompte ? Number(form.accompte) : 0,
+        methodePaiementAccompte: form.methodePaiementAccompte,
+      });
+    } catch (error: any) {
+      console.error("Erreur lors de la création de la réservation:", error);
+      setSubmitError(error?.message || "Erreur lors de la création de la réservation.");
+    } finally {
+      setIsSubmitting(false);
     }
-
-    // Calculer les dates globales, séjours et détails par chambre (multi-séjours)
-    const details: ReservationChambreDetail[] = [];
-    const allStays: Stay[] = [];
-    let globalStart: Date | null = null;
-    let globalEnd: Date | null = null;
-    const roomIds: string[] = [];
-    let stayIndex = 0;
-
-    for (const [rId, ranges] of selectedRoomEntries) {
-      roomIds.push(rId);
-      const ch = rooms.find((c) => c.id === rId);
-      // Trier les plages par date de début
-      const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
-      for (const range of sortedRanges) {
-        stayIndex++;
-        const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
-        details.push({
-          chambreId: rId,
-          dateDebut: toHotelStorageISO(range.start),
-          dateFin: toHotelStorageISO(range.end),
-          nuits: nights,
-          tarifBase: ch?.tarif_base || 0,
-        });
-        allStays.push({
-          id: generateUniqueStayId(),
-          chambreId: rId,
-          dateDebut: toHotelStorageISO(range.start),
-          dateFin: toHotelStorageISO(range.end),
-          nuits: nights,
-          statut: form.statut,
-          nbPersonnes: form.nbPersonnes,
-          tarifBase: ch?.tarif_base || 0,
-          packId: selectedPack?.id,
-          packNom: selectedPack?.nom,
-          packPrix: selectedPack?.prix,
-          packTypeCalcul: selectedPack?.typeCalcul,
-        });
-        if (!globalStart || range.start < globalStart) globalStart = range.start;
-        if (!globalEnd || range.end > globalEnd) globalEnd = range.end;
-      }
-    }
-
-    const finalStatut = (Number(form.accompte || 0) > 0 && form.statut === "en_attente") ? "confirmee" : form.statut;
-
-    onCreate({
-      clientId,
-      chambreIds: roomIds,
-      chambreId: roomIds[0] || "",
-      chambresDetails: details,
-      stays: allStays,
-      dateDebut: globalStart ? toHotelStorageISO(globalStart) : toHotelStorageISO(new Date()),
-      dateFin: globalEnd ? toHotelStorageISO(globalEnd) : toHotelStorageISO(addDays(new Date(), 1)),
-      nbPersonnes: form.nbPersonnes,
-      statut: finalStatut,
-      packId: selectedPack?.id,
-      packNom: selectedPack?.nom,
-      packPrix: selectedPack?.prix,
-      packTypeCalcul: selectedPack?.typeCalcul,
-      accompte: form.accompte ? Number(form.accompte) : 0,
-      methodePaiementAccompte: form.methodePaiementAccompte,
-    });
   }
 
   return (
@@ -1599,23 +1646,11 @@ function CreateReservationForm({
         }}
         onInputChange={(_, newInputValue, reason) => {
           if (reason === "input") {
-            const matched = (clients || []).find((c) => c.nom.toLowerCase() === newInputValue.trim().toLowerCase());
-            if (matched) {
-              setForm((prev) => ({
-                ...prev,
-                clientId: matched.id,
-                clientNom: matched.nom,
-                clientTelephone: matched.telephone || prev.clientTelephone,
-                clientAgenceVoyage: matched.agenceVoyage || prev.clientAgenceVoyage,
-                clientOrigine: matched.origine || prev.clientOrigine,
-              }));
-            } else {
-              setForm((prev) => ({
-                ...prev,
-                clientNom: newInputValue,
-                clientId: "",
-              }));
-            }
+            setForm((prev) => ({
+              ...prev,
+              clientNom: newInputValue,
+              clientId: "",
+            }));
           }
         }}
         componentsProps={{ paper: autocompletePaperProps }}
@@ -2078,10 +2113,15 @@ function CreateReservationForm({
         </Paper>
       )}
 
+      {submitError && (
+        <Alert severity="error" onClose={() => setSubmitError(null)}>
+          {submitError}
+        </Alert>
+      )}
       <Stack direction="row" spacing={1} justifyContent="flex-end">
-        <Button onClick={onClose}>Annuler</Button>
+        <Button onClick={onClose} disabled={isSubmitting}>Annuler</Button>
         <Button variant="contained" onClick={handleCreate} disabled={!isValid || isSubmitting}>
-          Créer la réservation
+          {isSubmitting ? "Création..." : "Créer la réservation"}
         </Button>
       </Stack>
     </Stack>
@@ -2102,7 +2142,7 @@ function EditReservation({
   reservations: Reservation[];
   rooms: Chambre[];
   maintenance: ChambreMaintenance[];
-  onSave: (p: Partial<Reservation> & { id: string }) => void;
+  onSave: (p: Partial<Reservation> & { id: string }) => Promise<void> | void;
   onClose: () => void;
   isDircom?: boolean;
   userEmail?: string;
@@ -2134,6 +2174,8 @@ function EditReservation({
   const selectedPack = availablePacks.find((p) => p.id === selectedPackId) || availablePacks[0];
   const [applyCatalogTarif, setApplyCatalogTarif] = useState(false);
   const [packOverridden, setPackOverridden] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const generatedStayIdsRef = useRef<Map<string, string>>(new Map());
 
   const currentClient = clients?.find((c) => c.id === r.clientId);
@@ -2181,21 +2223,22 @@ function EditReservation({
 
   function isRoomAvailable(chambreId: string, date: Date) {
     const nextDay = addDays(date, 1);
-    const inMaint = (maintenance || []).some((m: any) => {
-      if (m.chambreId !== chambreId) return false;
-      const startYMD = toHotelYMD(m.dateDebut || m.start);
-      let endYMD = toHotelYMD(m.dateFin || m.end);
-      if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
-      const dateYMD = toHotelYMD(date);
-      const nextDayYMD = toHotelYMD(nextDay);
-      return startYMD < nextDayYMD && endYMD > dateYMD;
-    });
-    if (inMaint) return false;
+    const chambre = rooms.find((c) => c.id === chambreId);
+    const dateYMD = toHotelYMD(date);
+    const nextDayYMD = toHotelYMD(nextDay);
+    if (
+      isRoomInMaintenanceDuring(
+        chambre || { id: chambreId, statut: "libre" },
+        maintenance,
+        dateYMD,
+        nextDayYMD
+      )
+    ) {
+      return false;
+    }
     const hasConflict = reservations.some(
       (rr) => rr.id !== r.id && isRoomReservedDuring(rr, chambreId, date, nextDay)
     );
-    const chambre = rooms.find((c) => c.id === chambreId);
-    if (chambre?.statut === "maintenance") return false;
     return !hasConflict;
   }
 
@@ -2255,7 +2298,12 @@ function EditReservation({
         const targetEndYMD = addDaysToYMD(dYMD, 1);
         const days = eachDayOfInterval({ start: current.start, end: date });
         const allFree = days.every((d) => isRoomAvailable(chambreId, d));
-        const overlapOther = ranges.some((rng, i) => i !== activeIdx && isInRange(rng));
+        const overlapOther = ranges.some((rng, i) => {
+          if (i === activeIdx) return false;
+          const rngStartYMD = toHotelYMD(rng.start);
+          const rngEndYMD = toHotelYMD(rng.end);
+          return rngStartYMD < targetEndYMD && rngEndYMD > curStartYMD;
+        });
         if (allFree && !overlapOther) {
           newRanges[activeIdx] = {
             start: current.start,
@@ -2275,7 +2323,13 @@ function EditReservation({
         const currentLastDay = addDays(current.end, -1);
         const days = eachDayOfInterval({ start: date, end: currentLastDay });
         const allFree = days.every((d) => isRoomAvailable(chambreId, d));
-        if (allFree) {
+        const overlapOther = ranges.some((rng, i) => {
+          if (i === activeIdx) return false;
+          const rngStartYMD = toHotelYMD(rng.start);
+          const rngEndYMD = toHotelYMD(rng.end);
+          return rngStartYMD < curEndYMD && rngEndYMD > dYMD;
+        });
+        if (allFree && !overlapOther) {
           newRanges[activeIdx] = {
             start: parseHotelYMDToNoon(dYMD),
             end: current.end,
@@ -2296,7 +2350,6 @@ function EditReservation({
 
   function getCellColor(chambreId: string, date: Date) {
     const chambre = rooms.find((c) => c.id === chambreId);
-    if (chambre?.statut === "maintenance") return "#9E9E9E";
 
     // Multi-séjours : vérifie si la date est dans l'une des plages sélectionnées
     const ranges = selectedRoomsMap[chambreId];
@@ -2314,13 +2367,18 @@ function EditReservation({
     }
 
     const nextDay = addDays(date, 1);
-    const inMaint = (maintenance || []).some(
-      (m) =>
-        m.chambreId === chambreId &&
-        new Date(m.dateDebut || (m as any).start) < nextDay &&
-        new Date(m.dateFin || (m as any).end) > date
-    );
-    if (inMaint) return "#9E9E9E";
+    const dateYMD = toHotelYMD(date);
+    const nextDayYMD = toHotelYMD(nextDay);
+    if (
+      isRoomInMaintenanceDuring(
+        chambre || { id: chambreId, statut: "libre" },
+        maintenance,
+        dateYMD,
+        nextDayYMD
+      )
+    ) {
+      return "#9E9E9E";
+    }
 
     const conflict = reservations.find(
       (rr) => rr.id !== r.id && isRoomReservedDuring(rr, chambreId, date, nextDay)
@@ -2435,98 +2493,130 @@ function EditReservation({
   }, [r, selectedRoomEntries, form.statut, form.nbPersonnes, rooms, selectedPack, applyCatalogTarif, packOverridden]);
 
   async function handleSave() {
+    if (isSubmitting) return;
+    setSaveError(null);
+
     if (selectedRoomEntries.length === 0) {
-      onSave({ id: r.id, statut: "annulee" });
-      onClose();
+      setIsSubmitting(true);
+      try {
+        await onSave({ id: r.id, statut: "annulee" });
+      } catch (err: any) {
+        setSaveError(err?.message || "Erreur lors de l'annulation.");
+      } finally {
+        setIsSubmitting(false);
+      }
       return;
     }
     if (!isValid) return;
 
-    let clientId = form.clientId;
-    if (!clientId && form.clientNom) {
-      const cleanNom = form.clientNom.trim();
-      const existingClient = (clients || []).find(
-        (c) => c.nom.trim().toLowerCase() === cleanNom.toLowerCase()
+    setIsSubmitting(true);
+    try {
+      const prevRoomIds = new Set(getReservationStays(r).map((s) => s.chambreId));
+      const addingNewRoom = allReservationStays.some((s) => !prevRoomIds.has(s.chambreId));
+      const stayCheck = validateReservationStays(
+        allReservationStays.filter((s) => s.statut !== "annulee" && s.statut !== "no_show"),
+        reservations,
+        maintenance,
+        rooms,
+        {
+          excludeReservationId: r.id,
+          allowArchivedRooms: !addingNewRoom,
+        }
       );
-      if (existingClient) {
-        clientId = existingClient.id;
-      } else {
-        try {
+      if (!stayCheck.ok) {
+        setSaveError(stayCheck.errors[0]);
+        return;
+      }
+
+      let clientId = form.clientId;
+      if (!clientId && form.clientNom) {
+        const cleanNom = form.clientNom.trim();
+        const { exactMatch } = findPotentialDuplicateClients(
+          { nom: cleanNom, telephone: form.clientTelephone.trim() },
+          clients || []
+        );
+        if (exactMatch) {
+          clientId = exactMatch.id;
+        } else {
           const newClient = await createClient.mutateAsync({
             nom: cleanNom,
             telephone: form.clientTelephone.trim() || undefined,
             agenceVoyage: form.clientAgenceVoyage.trim() || undefined,
             origine: form.clientOrigine.trim() || undefined,
+            forceCreate: true,
             ...(isDircom && userEmail ? { createdBy: userEmail } : {}),
           });
           clientId = newClient.id;
-        } catch (error) {
-          console.error("Erreur création client:", error);
+        }
+      } else if (clientId) {
+        const existingClient = clients?.find((c) => c.id === clientId);
+        if (existingClient) {
+          const updates: Partial<Client> = {};
+          if (form.clientTelephone !== (existingClient.telephone || "")) updates.telephone = form.clientTelephone;
+          if (form.clientAgenceVoyage !== (existingClient.agenceVoyage || "")) updates.agenceVoyage = form.clientAgenceVoyage;
+          if (form.clientOrigine !== (existingClient.origine || "")) updates.origine = form.clientOrigine;
+          if (Object.keys(updates).length > 0) {
+            updateClient.mutate({ id: clientId, ...updates });
+          }
         }
       }
-    } else if (clientId) {
-      const existingClient = clients?.find((c) => c.id === clientId);
-      if (existingClient) {
-        const updates: Partial<Client> = {};
-        if (form.clientTelephone !== (existingClient.telephone || "")) updates.telephone = form.clientTelephone;
-        if (form.clientAgenceVoyage !== (existingClient.agenceVoyage || "")) updates.agenceVoyage = form.clientAgenceVoyage;
-        if (form.clientOrigine !== (existingClient.origine || "")) updates.origine = form.clientOrigine;
-        if (Object.keys(updates).length > 0) {
-          updateClient.mutate({ id: clientId, ...updates });
+
+      const details: ReservationChambreDetail[] = [];
+      let globalStart: Date | null = null;
+      let globalEnd: Date | null = null;
+      const roomIds: string[] = [];
+
+      for (const [rId, ranges] of selectedRoomEntries) {
+        roomIds.push(rId);
+        const ch = rooms.find((c) => c.id === rId);
+        const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
+        for (const range of sortedRanges) {
+          const startYMD = toHotelYMD(range.start);
+          const endYMD = toHotelYMD(range.end);
+          const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
+          const matchedStay = allReservationStays.find(
+            (s) => s.chambreId === rId && toHotelYMD(s.dateDebut) === startYMD && toHotelYMD(s.dateFin) === endYMD
+          );
+          details.push({
+            chambreId: rId,
+            dateDebut: toHotelStorageISO(range.start),
+            dateFin: toHotelStorageISO(range.end),
+            nuits: nights,
+            tarifBase: matchedStay?.tarifBase ?? ch?.tarif_base ?? 0,
+          });
+
+          if (!globalStart || range.start < globalStart) globalStart = range.start;
+          if (!globalEnd || range.end > globalEnd) globalEnd = range.end;
         }
       }
+
+      const finalStatut = (Number(form.accompte || 0) > 0 && form.statut === "en_attente") ? "confirmee" : form.statut;
+
+      await onSave({
+        id: r.id,
+        clientId,
+        chambreIds: roomIds,
+        chambreId: roomIds[0] || "",
+        chambresDetails: details,
+        stays: allReservationStays,
+        dateDebut: globalStart ? toHotelStorageISO(globalStart) : r.dateDebut,
+        dateFin: globalEnd ? toHotelStorageISO(globalEnd) : r.dateFin,
+        nbPersonnes: form.nbPersonnes,
+        statut: finalStatut,
+        packId: selectedPack?.id,
+        packNom: selectedPack?.nom,
+        packPrix: selectedPack?.prix,
+        packTypeCalcul: selectedPack?.typeCalcul,
+        accompte: form.accompte ? Number(form.accompte) : 0,
+        methodePaiementAccompte: form.methodePaiementAccompte,
+        updatedBy: userEmail || user?.email,
+      });
+    } catch (err: any) {
+      console.error("Erreur sauvegarde réservation:", err);
+      setSaveError(err?.message || "Impossible d'enregistrer les modifications.");
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const details: ReservationChambreDetail[] = [];
-    let globalStart: Date | null = null;
-    let globalEnd: Date | null = null;
-    const roomIds: string[] = [];
-
-    for (const [rId, ranges] of selectedRoomEntries) {
-      roomIds.push(rId);
-      const ch = rooms.find((c) => c.id === rId);
-      const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
-      for (const range of sortedRanges) {
-        const startYMD = toHotelYMD(range.start);
-        const endYMD = toHotelYMD(range.end);
-        const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
-        const matchedStay = allReservationStays.find(
-          (s) => s.chambreId === rId && toHotelYMD(s.dateDebut) === startYMD && toHotelYMD(s.dateFin) === endYMD
-        );
-        details.push({
-          chambreId: rId,
-          dateDebut: toHotelStorageISO(range.start),
-          dateFin: toHotelStorageISO(range.end),
-          nuits: nights,
-          tarifBase: matchedStay?.tarifBase ?? ch?.tarif_base ?? 0,
-        });
-
-        if (!globalStart || range.start < globalStart) globalStart = range.start;
-        if (!globalEnd || range.end > globalEnd) globalEnd = range.end;
-      }
-    }
-
-    const finalStatut = (Number(form.accompte || 0) > 0 && form.statut === "en_attente") ? "confirmee" : form.statut;
-
-    onSave({
-      id: r.id,
-      clientId,
-      chambreIds: roomIds,
-      chambreId: roomIds[0] || "",
-      chambresDetails: details,
-      stays: allReservationStays,
-      dateDebut: globalStart ? toHotelStorageISO(globalStart) : r.dateDebut,
-      dateFin: globalEnd ? toHotelStorageISO(globalEnd) : r.dateFin,
-      nbPersonnes: form.nbPersonnes,
-      statut: finalStatut,
-      packId: selectedPack?.id,
-      packNom: selectedPack?.nom,
-      packPrix: selectedPack?.prix,
-      packTypeCalcul: selectedPack?.typeCalcul,
-      accompte: form.accompte ? Number(form.accompte) : 0,
-      methodePaiementAccompte: form.methodePaiementAccompte,
-      updatedBy: userEmail || user?.email,
-    });
   }
 
   const editBillingMode = config?.policies?.billingMode ?? "per_stay";
@@ -2708,23 +2798,11 @@ function EditReservation({
             }}
             onInputChange={(_, newInputValue, reason) => {
               if (reason === "input") {
-                const matched = (clients || []).find((c) => c.nom.toLowerCase() === newInputValue.trim().toLowerCase());
-                if (matched) {
-                  setForm((prev) => ({
-                    ...prev,
-                    clientId: matched.id,
-                    clientNom: matched.nom,
-                    clientTelephone: matched.telephone || prev.clientTelephone,
-                    clientAgenceVoyage: matched.agenceVoyage || prev.clientAgenceVoyage,
-                    clientOrigine: matched.origine || prev.clientOrigine,
-                  }));
-                } else {
-                  setForm((prev) => ({
-                    ...prev,
-                    clientNom: newInputValue,
-                    clientId: "",
-                  }));
-                }
+                setForm((prev) => ({
+                  ...prev,
+                  clientNom: newInputValue,
+                  clientId: "",
+                }));
               }
             }}
             componentsProps={{ paper: autocompletePaperProps }}
@@ -3679,20 +3757,33 @@ function EditReservation({
       <Divider sx={{ my: 1 }} />
 
       {/* Actions principales de la modale en bas */}
+      {saveError && (
+        <Alert severity="error" onClose={() => setSaveError(null)}>
+          {saveError}
+        </Alert>
+      )}
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2} justifyContent="space-between" alignItems="center">
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems="center">
           {!isOtherStaffReservation && form.statut !== "annulee" && (
             <Button
               color="error"
               variant="outlined"
-              onClick={() => {
+              disabled={isSubmitting}
+              onClick={async () => {
                 if (
                   window.confirm(
                     "Confirmez-vous l'annulation de cette réservation ?\n\nLes chambres seront immédiatement libérées sur le planning et l'historique sera préservé pour les statistiques et le suivi client."
                   )
                 ) {
-                  onSave({ id: r.id, statut: "annulee" });
-                  onClose();
+                  setSaveError(null);
+                  setIsSubmitting(true);
+                  try {
+                    await onSave({ id: r.id, statut: "annulee" });
+                  } catch (err: any) {
+                    setSaveError(err?.message || "Erreur lors de l'annulation.");
+                  } finally {
+                    setIsSubmitting(false);
+                  }
                 }
               }}
               sx={{ fontWeight: 700, textTransform: "none" }}
@@ -3722,14 +3813,19 @@ function EditReservation({
                     linkedInvoices.length > 0 ||
                     Number(form.accompte) > 0
                   }
-                  onClick={() => {
+                  onClick={async () => {
                     if (
                       window.confirm(
                         "Attention : cette action supprime définitivement la réservation de la base de données.\n\nConfirmez-vous la suppression (erreur de saisie) ?"
                       )
                     ) {
-                      deleteReservation.mutate({ id: r.id });
-                      onClose();
+                      setSaveError(null);
+                      try {
+                        await deleteReservation.mutateAsync({ id: r.id });
+                        onClose();
+                      } catch (err: any) {
+                        setSaveError(err?.message || "Impossible de supprimer la réservation.");
+                      }
                     }
                   }}
                   sx={{
@@ -3750,8 +3846,8 @@ function EditReservation({
             Fermer
           </Button>
           {!isOtherStaffReservation && (
-            <Button variant="contained" onClick={handleSave} disabled={!isValid && selectedRoomEntries.length > 0} sx={{ textTransform: "none", fontWeight: 700 }}>
-              Valider
+            <Button variant="contained" onClick={handleSave} disabled={isSubmitting || (!isValid && selectedRoomEntries.length > 0)} sx={{ textTransform: "none", fontWeight: 700 }}>
+              {isSubmitting ? "Enregistrement..." : "Valider"}
             </Button>
           )}
         </Stack>

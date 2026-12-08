@@ -47,6 +47,7 @@ import {
   useRemoveRoomMaintenance,
 } from "@/services/api";
 import type { Chambre, HebergementPack } from "@shared/api";
+import { formatHotelDate } from "@shared/hotelDates";
 import { HebergementTaxe, DEFAULT_HEBERGEMENT_TAXES } from "@shared/tenant";
 import { useTenant } from "@/contexts/TenantContext";
 import { useRBAC } from "@/hooks/useRBAC";
@@ -727,8 +728,10 @@ export default function HebergementTarifs() {
                       { chambreId: targetId, dateDebut: maintStart, dateFin: maintEnd },
                       {
                         onSuccess: () => {
-                          updateChambre.mutate({ id: targetId, statut: "maintenance" } as any);
                           setSuccessMsg("Période hors service enregistrée avec succès !");
+                        },
+                        onError: (err: any) => {
+                          setSuccessMsg(err?.message || "Erreur lors de l'enregistrement de la maintenance.");
                         },
                       }
                     );
@@ -754,12 +757,11 @@ export default function HebergementTarifs() {
                         key={m.id}
                         color="error"
                         variant="outlined"
-                        label={`Chambre ${ch?.numero || m.chambreId} : ${format(new Date(m.dateDebut), "dd/MM/yyyy")} au ${format(new Date(m.dateFin), "dd/MM/yyyy")}`}
+                        label={`Chambre ${ch?.numero || m.chambreId} : ${formatHotelDate(m.dateDebut || m.start)} au ${formatHotelDate(m.dateFin || m.end)}`}
                         onDelete={() => {
                           removeMaint.mutate(m.id, {
                             onSuccess: () => {
-                              updateChambre.mutate({ id: m.chambreId, statut: "libre" } as any);
-                              setSuccessMsg("Chambre réactivée et remise en service !");
+                              setSuccessMsg("Période hors service supprimée !");
                             },
                           });
                         }}

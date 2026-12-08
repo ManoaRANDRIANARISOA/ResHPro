@@ -3,10 +3,10 @@ import { Facture, FactureLigne, isOfficialInvoice, isProformaDocument } from "@s
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
-import { fetchCollection, fetchDoc, createDoc, updateTenantDoc, getTenantDoc, deleteTenantDoc } from "./utils";
+import { fetchCollection, fetchDoc, updateTenantDoc, getTenantDoc, getTenantCollection, deleteTenantDoc, cleanData } from "./utils";
 import { addDays } from "date-fns";
 import { FicheTechnique } from "@shared/fiche-technique";
-import { writeBatch, increment, runTransaction, doc } from "firebase/firestore";
+import { runTransaction, doc } from "firebase/firestore";
 import { db } from "@/services/firebase";
 import { z } from "zod";
 
@@ -129,6 +129,30 @@ export function useFactures() {
   });
 }
 
+export interface CounterDescriptor {
+  counterDocName: string;
+  yearPrefix: string;
+  counterRef: ReturnType<typeof doc>;
+}
+
+/**
+ * Résout le document compteur et le préfixe légal pour une facture officielle ou un devis/proforma.
+ */
+export function resolveCounterDescriptor(
+  tenantId: string,
+  docType: "facture" | "proforma" | "devis",
+  dateStr?: string,
+  invoicePrefix = "RESI"
+): CounterDescriptor {
+  const dStart = dateStr ? new Date(dateStr) : new Date();
+  const year = isNaN(dStart.getFullYear()) ? new Date().getFullYear() : dStart.getFullYear();
+  const isProforma = docType === "proforma" || docType === "devis";
+  const counterDocName = isProforma ? `proformas_${year}` : `factures_${year}`;
+  const yearPrefix = isProforma ? `PRO-${year}-` : `${invoicePrefix}-${year}-`;
+  const counterRef = doc(db, `tenants/${tenantId}/counters/${counterDocName}`);
+  return { counterDocName, yearPrefix, counterRef };
+}
+
 /**
  * Génère un numéro séquentiel atomique distinct conforme aux normes comptables :
  * - Facture officielle : counters/factures_${year} (ex: RESI-2026-0001)
@@ -141,12 +165,7 @@ export async function generateSequentialDocumentNumber(
   dateStr?: string,
   invoicePrefix = "RESI"
 ): Promise<string> {
-  const dStart = dateStr ? new Date(dateStr) : new Date();
-  const year = isNaN(dStart.getFullYear()) ? new Date().getFullYear() : dStart.getFullYear();
-  const isProforma = docType === "proforma" || docType === "devis";
-  const counterDocName = isProforma ? `proformas_${year}` : `factures_${year}`;
-  const yearPrefix = isProforma ? `PRO-${year}-` : `${invoicePrefix}-${year}-`;
-  const counterRef = doc(db, `tenants/${tenantId}/counters/${counterDocName}`);
+  const { yearPrefix, counterRef } = resolveCounterDescriptor(tenantId, docType, dateStr, invoicePrefix);
 
   let nextSequence = 1;
   try {
@@ -156,7 +175,7 @@ export async function generateSequentialDocumentNumber(
         transaction.set(counterRef, { current: 1 });
         nextSequence = 1;
       } else {
-        nextSequence = counterDoc.data().current + 1;
+        nextSequence = Number(counterDoc.data()?.current || 0) + 1;
         transaction.update(counterRef, { current: nextSequence });
       }
     });
@@ -169,131 +188,87 @@ export async function generateSequentialDocumentNumber(
 }
 
 /**
- * Décrémente les stocks théoriques associés aux ingrédients des fiches techniques
- * pour les lignes d'une facture officielle Restaurant.
+ * Calcule les quantités cumulées par produit à décrémenter/restituer pour des lignes de facture Restaurant.
  */
-export async function decrementStockForFactureLines(tenantId: string, lignes: any[]): Promise<boolean> {
-  if (!lignes || lignes.length === 0) return false;
-  try {
-    const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
-    const batch = writeBatch(db);
-    let hasDecrement = false;
+export function computeStockDeltasForFactureLines(
+  lignes: any[],
+  fiches: FicheTechnique[]
+): Record<string, number> {
+  const deltas: Record<string, number> = {};
+  if (!lignes || lignes.length === 0) return deltas;
 
-    // Calculer les quantités à décrémenter par produit
-    const decrements: Record<string, number> = {};
+  for (const ligne of lignes) {
+    if (!ligne.menuItemId) continue;
+    const fiche = fiches.find((f) => f.menuItemId === ligne.menuItemId);
+    if (!fiche) continue;
 
-    for (const ligne of lignes) {
-      if (!ligne.menuItemId) continue;
-      const fiche = fiches.find((f) => f.menuItemId === ligne.menuItemId);
-      if (!fiche) continue;
+    const ligneQte = Number(ligne.qte);
+    if (!Number.isFinite(ligneQte) || ligneQte <= 0) continue;
 
-      const ligneQte = Number(ligne.qte);
-      if (!Number.isFinite(ligneQte) || ligneQte <= 0) continue;
+    const substitutions = ligne.substitutions || [];
+    const removedIds = new Set(substitutions.map((s: any) => s.removedProduitId));
 
-      const substitutions = ligne.substitutions || [];
-      const removedIds = new Set(substitutions.map((s: any) => s.removedProduitId));
-
-      for (const ing of fiche.ingredients) {
-        if (removedIds.has(ing.produitId)) continue;
-        const ingQty = Number(ing.quantite);
-        if (!Number.isFinite(ingQty) || ingQty <= 0) continue;
-        const qty = ingQty * ligneQte;
-        decrements[ing.produitId] = (decrements[ing.produitId] || 0) + qty;
-      }
-
-      for (const sub of substitutions) {
-        const subQty = Number(sub.quantite);
-        if (!Number.isFinite(subQty) || subQty <= 0) continue;
-        const qty = subQty * ligneQte;
-        decrements[sub.addedProduitId] = (decrements[sub.addedProduitId] || 0) + qty;
-      }
+    for (const ing of fiche.ingredients) {
+      if (removedIds.has(ing.produitId)) continue;
+      const ingQty = Number(ing.quantite);
+      if (!Number.isFinite(ingQty) || ingQty <= 0) continue;
+      deltas[ing.produitId] = (deltas[ing.produitId] || 0) + ingQty * ligneQte;
     }
 
-    if (Object.keys(decrements).length > 0) {
-      const stockProduits = await fetchCollection<any>(tenantId, "stock");
-      for (const [prodId, qtyToDecrement] of Object.entries(decrements)) {
-        const prod = stockProduits.find((p) => p.id === prodId);
-        if (prod) {
-          const docRef = getTenantDoc(tenantId, "stock", prodId);
-          batch.update(docRef, {
-            stockTheorique: increment(-qtyToDecrement),
-            updatedAt: new Date().toISOString(),
-          });
-          hasDecrement = true;
-        }
-      }
-      if (hasDecrement) {
-        await batch.commit();
-        return true;
-      }
+    for (const sub of substitutions) {
+      const subQty = Number(sub.quantite);
+      if (!Number.isFinite(subQty) || subQty <= 0) continue;
+      deltas[sub.addedProduitId] = (deltas[sub.addedProduitId] || 0) + subQty * ligneQte;
     }
-  } catch (err) {
-    console.error("Erreur lors de la décrémentation du stock:", err);
   }
-  return false;
+
+  return deltas;
+}
+
+async function applyStockDeltasInStandaloneTransaction(
+  tenantId: string,
+  lignes: any[],
+  direction: -1 | 1
+): Promise<boolean> {
+  if (!lignes || lignes.length === 0) return false;
+  const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
+  const deltas = computeStockDeltasForFactureLines(lignes, fiches);
+  const entries = Object.entries(deltas);
+  if (entries.length === 0) return false;
+
+  const nowIso = new Date().toISOString();
+  return runTransaction(db, async (tx) => {
+    const reads = await Promise.all(
+      entries.map(async ([prodId, qty]) => {
+        const ref = getTenantDoc(tenantId, "stock", prodId);
+        const snap = await tx.get(ref);
+        return { ref, snap, qty };
+      })
+    );
+    const updates = reads.filter((r) => r.snap.exists());
+    for (const { ref, snap, qty } of updates) {
+      const current = Number(snap.data()?.stockTheorique ?? 0);
+      tx.update(ref, {
+        stockTheorique: current + direction * qty,
+        updatedAt: nowIso,
+      });
+    }
+    return updates.length > 0;
+  });
 }
 
 /**
- * Réincrémente (restitue) les stocks lors de l'annulation d'une facture officielle Restaurant.
+ * Décrémente atomiquement les stocks théoriques associés aux ingrédients des fiches techniques.
+ */
+export async function decrementStockForFactureLines(tenantId: string, lignes: any[]): Promise<boolean> {
+  return applyStockDeltasInStandaloneTransaction(tenantId, lignes, -1);
+}
+
+/**
+ * Réincrémente atomiquement les stocks lors de l'annulation d'une facture officielle Restaurant.
  */
 export async function restoreStockForFactureLines(tenantId: string, lignes: any[]): Promise<boolean> {
-  if (!lignes || lignes.length === 0) return false;
-  try {
-    const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
-    const batch = writeBatch(db);
-    let hasIncrement = false;
-
-    const increments: Record<string, number> = {};
-
-    for (const ligne of lignes) {
-      if (!ligne.menuItemId) continue;
-      const fiche = fiches.find((f) => f.menuItemId === ligne.menuItemId);
-      if (!fiche) continue;
-
-      const ligneQte = Number(ligne.qte);
-      if (!Number.isFinite(ligneQte) || ligneQte <= 0) continue;
-
-      const substitutions = ligne.substitutions || [];
-      const removedIds = new Set(substitutions.map((s: any) => s.removedProduitId));
-
-      for (const ing of fiche.ingredients) {
-        if (removedIds.has(ing.produitId)) continue;
-        const ingQty = Number(ing.quantite);
-        if (!Number.isFinite(ingQty) || ingQty <= 0) continue;
-        const qty = ingQty * ligneQte;
-        increments[ing.produitId] = (increments[ing.produitId] || 0) + qty;
-      }
-
-      for (const sub of substitutions) {
-        const subQty = Number(sub.quantite);
-        if (!Number.isFinite(subQty) || subQty <= 0) continue;
-        const qty = subQty * ligneQte;
-        increments[sub.addedProduitId] = (increments[sub.addedProduitId] || 0) + qty;
-      }
-    }
-
-    if (Object.keys(increments).length > 0) {
-      const stockProduits = await fetchCollection<any>(tenantId, "stock");
-      for (const [prodId, qtyToRestore] of Object.entries(increments)) {
-        const prod = stockProduits.find((p) => p.id === prodId);
-        if (prod) {
-          const docRef = getTenantDoc(tenantId, "stock", prodId);
-          batch.update(docRef, {
-            stockTheorique: increment(qtyToRestore),
-            updatedAt: new Date().toISOString(),
-          });
-          hasIncrement = true;
-        }
-      }
-      if (hasIncrement) {
-        await batch.commit();
-        return true;
-      }
-    }
-  } catch (err) {
-    console.error("Erreur lors de la réincrémentation du stock:", err);
-  }
-  return false;
+  return applyStockDeltasInStandaloneTransaction(tenantId, lignes, 1);
 }
 
 export async function executeCreateFactureMutation(
@@ -316,34 +291,72 @@ export async function executeCreateFactureMutation(
   const docType = ((payload.typeDocument as any) || "facture") as "facture" | "proforma" | "devis";
   const isOfficial = docType === "facture";
 
-  const numero = await generateSequentialDocumentNumber(
-    tenantId,
-    docType,
-    payload.date,
-    invoicePrefix
-  );
-
-  let stockDecremente = false;
+  let deltas: Record<string, number> = {};
   if (payload.source === "Restaurant" && isOfficial && payload.lignes && payload.lignes.length > 0) {
-    stockDecremente = await decrementStockForFactureLines(tenantId, payload.lignes);
+    const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
+    deltas = computeStockDeltasForFactureLines(payload.lignes, fiches);
   }
 
-  const f: any = {
-    ...payload,
-    typeDocument: docType,
-    numero,
-    date: dStart.toISOString(),
-    dueDate: payload.dueDate || addDays(dStart, 15).toISOString(),
-    statut: "emise",
-    stockDecremente,
-    sousTotal: computed.sousTotal,
-    remisePourcentage: computed.remisePourcentage,
-    remiseMontant: computed.remiseMontant,
-    totalTTC: computed.totalTTC,
-    accompte: computed.accompte,
-  };
+  const counterDesc = resolveCounterDescriptor(tenantId, docType, payload.date, invoicePrefix);
+  const newFactureRef = doc(getTenantCollection(tenantId, "factures"));
+  const deltaEntries = Object.entries(deltas);
+  const nowIso = new Date().toISOString();
 
-  return createDoc<Facture>(tenantId, "factures", f);
+  return runTransaction(db, async (tx) => {
+    // 1. Toutes les lectures transactionnelles avant toute écriture
+    const counterSnap = await tx.get(counterDesc.counterRef);
+    const stockReads = await Promise.all(
+      deltaEntries.map(async ([prodId, qty]) => {
+        const ref = getTenantDoc(tenantId, "stock", prodId);
+        const snap = await tx.get(ref);
+        return { ref, snap, qty };
+      })
+    );
+
+    // 2. Calculs déterministes
+    const counterExists = counterSnap.exists();
+    const nextSequence = counterExists ? Number(counterSnap.data()?.current || 0) + 1 : 1;
+    const numero = `${counterDesc.yearPrefix}${String(nextSequence).padStart(4, "0")}`;
+
+    const stockUpdates = stockReads.filter((r) => r.snap.exists());
+    const stockDecremente = stockUpdates.length > 0;
+
+    const factureData: any = {
+      ...payload,
+      typeDocument: docType,
+      numero,
+      date: dStart.toISOString(),
+      dueDate: payload.dueDate || addDays(dStart, 15).toISOString(),
+      statut: "emise",
+      stockDecremente,
+      sousTotal: computed.sousTotal,
+      remisePourcentage: computed.remisePourcentage,
+      remiseMontant: computed.remiseMontant,
+      totalTTC: computed.totalTTC,
+      accompte: computed.accompte,
+      tenantId,
+      createdAt: nowIso,
+    };
+    const sanitized = cleanData(factureData);
+
+    // 3. Toutes les écritures dans la même transaction atomique
+    if (!counterExists) {
+      tx.set(counterDesc.counterRef, { current: 1 });
+    } else {
+      tx.update(counterDesc.counterRef, { current: nextSequence });
+    }
+
+    for (const { ref, snap, qty } of stockUpdates) {
+      const currentStock = Number(snap.data()?.stockTheorique ?? 0);
+      tx.update(ref, {
+        stockTheorique: currentStock - qty,
+        updatedAt: nowIso,
+      });
+    }
+
+    tx.set(newFactureRef, sanitized);
+    return { id: newFactureRef.id, ...sanitized } as Facture;
+  });
 }
 
 export async function executeValidateProformaMutation(
@@ -351,43 +364,159 @@ export async function executeValidateProformaMutation(
   { id, newDate }: { id: string; newDate?: string },
   invoicePrefix = "RESI"
 ) {
-  const currentDoc = await fetchDoc<Facture>(tenantId, "factures", id);
-  if (!currentDoc) throw new Error("Document introuvable");
-  if (currentDoc.statut === "annulee") {
+  const initialDoc = await fetchDoc<Facture>(tenantId, "factures", id);
+  if (!initialDoc) throw new Error("Document introuvable");
+  if (initialDoc.statut === "annulee") {
     throw new Error("Impossible de valider un document annulé.");
   }
-
-  // Idempotence : si le document est déjà une facture officielle, retourner sans consommer un nouveau numéro
-  if (!isProformaDocument(currentDoc)) {
-    return currentDoc;
+  if (!isProformaDocument(initialDoc)) {
+    return initialDoc;
   }
 
-  const officialNumero = await generateSequentialDocumentNumber(
-    tenantId,
-    "facture",
-    newDate || currentDoc.date,
-    invoicePrefix
-  );
-
-  let stockDecremented = currentDoc.stockDecremente || false;
-  if (currentDoc.source === "Restaurant" && !stockDecremented && currentDoc.lignes && currentDoc.lignes.length > 0) {
-    const didDec = await decrementStockForFactureLines(tenantId, currentDoc.lignes);
-    if (didDec) stockDecremented = true;
+  let deltas: Record<string, number> = {};
+  if (initialDoc.source === "Restaurant" && !initialDoc.stockDecremente && initialDoc.lignes && initialDoc.lignes.length > 0) {
+    const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
+    deltas = computeStockDeltasForFactureLines(initialDoc.lignes, fiches);
   }
 
-  const updates: Partial<Facture> = {
-    typeDocument: "facture",
-    numero: officialNumero,
-    numeroProformaInitiale: currentDoc.numeroProformaInitiale || currentDoc.numero,
-    dateProformaInitiale: currentDoc.dateProformaInitiale || currentDoc.date,
-    stockDecremente: stockDecremented,
-    updatedAt: new Date().toISOString(),
-  };
-  if (newDate) {
-    updates.date = newDate;
+  const factureRef = getTenantDoc(tenantId, "factures", id);
+  const counterDesc = resolveCounterDescriptor(tenantId, "facture", newDate || initialDoc.date, invoicePrefix);
+  const deltaEntries = Object.entries(deltas);
+  const nowIso = new Date().toISOString();
+
+  return runTransaction(db, async (tx) => {
+    // 1. Lectures atomiques
+    const factureSnap = await tx.get(factureRef);
+    if (!factureSnap.exists()) throw new Error("Document introuvable");
+    const currentDoc = { id: factureSnap.id, ...factureSnap.data() } as Facture;
+
+    if (currentDoc.statut === "annulee") {
+      throw new Error("Impossible de valider un document annulé.");
+    }
+    if (!isProformaDocument(currentDoc)) {
+      return currentDoc;
+    }
+
+    const counterSnap = await tx.get(counterDesc.counterRef);
+    const shouldDecrementStock = currentDoc.source === "Restaurant" && !currentDoc.stockDecremente && deltaEntries.length > 0;
+    const stockReads = shouldDecrementStock
+      ? await Promise.all(
+          deltaEntries.map(async ([prodId, qty]) => {
+            const ref = getTenantDoc(tenantId, "stock", prodId);
+            const snap = await tx.get(ref);
+            return { ref, snap, qty };
+          })
+        )
+      : [];
+
+    // 2. Calculs
+    const counterExists = counterSnap.exists();
+    const nextSequence = counterExists ? Number(counterSnap.data()?.current || 0) + 1 : 1;
+    const officialNumero = `${counterDesc.yearPrefix}${String(nextSequence).padStart(4, "0")}`;
+
+    const stockUpdates = stockReads.filter((r) => r.snap.exists());
+    const stockDecremented = Boolean(currentDoc.stockDecremente) || stockUpdates.length > 0;
+
+    const updates: Partial<Facture> = {
+      typeDocument: "facture",
+      numero: officialNumero,
+      numeroProformaInitiale: currentDoc.numeroProformaInitiale || currentDoc.numero,
+      dateProformaInitiale: currentDoc.dateProformaInitiale || currentDoc.date,
+      stockDecremente: stockDecremented,
+      updatedAt: nowIso,
+    };
+    if (newDate) {
+      updates.date = newDate;
+    }
+
+    // 3. Écritures atomiques
+    if (!counterExists) {
+      tx.set(counterDesc.counterRef, { current: 1 });
+    } else {
+      tx.update(counterDesc.counterRef, { current: nextSequence });
+    }
+
+    for (const { ref, snap, qty } of stockUpdates) {
+      const currentStock = Number(snap.data()?.stockTheorique ?? 0);
+      tx.update(ref, {
+        stockTheorique: currentStock - qty,
+        updatedAt: nowIso,
+      });
+    }
+
+    tx.update(factureRef, cleanData(updates));
+    return { ...currentDoc, ...updates, id };
+  });
+}
+
+export async function executeUpdateFactureStatutMutation(
+  tenantId: string,
+  { id, statut }: { id: string; statut: Facture["statut"] }
+) {
+  const initialDoc = await fetchDoc<Facture>(tenantId, "factures", id);
+  if (!initialDoc) throw new Error("Document introuvable");
+  assertFactureStatutTransition(initialDoc.statut, statut);
+
+  let deltas: Record<string, number> = {};
+  if (
+    statut === "annulee" &&
+    initialDoc.statut !== "annulee" &&
+    initialDoc.source === "Restaurant" &&
+    initialDoc.stockDecremente &&
+    initialDoc.lignes &&
+    initialDoc.lignes.length > 0
+  ) {
+    const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
+    deltas = computeStockDeltasForFactureLines(initialDoc.lignes, fiches);
   }
-  await updateTenantDoc(tenantId, "factures", id, updates);
-  return { ...currentDoc, ...updates, id };
+
+  const factureRef = getTenantDoc(tenantId, "factures", id);
+  const deltaEntries = Object.entries(deltas);
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(db, async (tx) => {
+    const factureSnap = await tx.get(factureRef);
+    if (!factureSnap.exists()) throw new Error("Document introuvable");
+    const currentDoc = { id: factureSnap.id, ...factureSnap.data() } as Facture;
+
+    assertFactureStatutTransition(currentDoc.statut, statut);
+
+    const shouldRestoreStock =
+      statut === "annulee" &&
+      currentDoc.statut !== "annulee" &&
+      currentDoc.source === "Restaurant" &&
+      Boolean(currentDoc.stockDecremente) &&
+      deltaEntries.length > 0;
+
+    const stockReads = shouldRestoreStock
+      ? await Promise.all(
+          deltaEntries.map(async ([prodId, qty]) => {
+            const ref = getTenantDoc(tenantId, "stock", prodId);
+            const snap = await tx.get(ref);
+            return { ref, snap, qty };
+          })
+        )
+      : [];
+
+    const stockUpdates = stockReads.filter((r) => r.snap.exists());
+    for (const { ref, snap, qty } of stockUpdates) {
+      const currentStock = Number(snap.data()?.stockTheorique ?? 0);
+      tx.update(ref, {
+        stockTheorique: currentStock + qty,
+        updatedAt: nowIso,
+      });
+    }
+
+    const updates: Partial<Facture> = {
+      statut,
+      updatedAt: nowIso,
+      ...(statut === "payee" && !currentDoc.datePaiement ? { datePaiement: nowIso } : {}),
+      ...(shouldRestoreStock && stockUpdates.length > 0 ? { stockDecremente: false } : {}),
+    };
+    tx.update(factureRef, cleanData(updates));
+  });
+
+  return true;
 }
 
 export function useCreateFacture() {
@@ -413,30 +542,7 @@ export function useUpdateFactureStatut() {
   return useMutation({
     mutationFn: async ({ id, statut }: { id: string; statut: Facture["statut"] }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      const currentDoc = await fetchDoc<Facture>(tenantId, "factures", id);
-      if (!currentDoc) throw new Error("Document introuvable");
-
-      assertFactureStatutTransition(currentDoc.statut, statut);
-
-      // Si la facture était une facture officielle Restaurant dont les stocks avaient été décrémentés,
-      // et qu'elle est maintenant annulée, on restitue les stocks automatiquement !
-      let stockRestored = false;
-      if (
-        statut === "annulee" &&
-        currentDoc.source === "Restaurant" &&
-        currentDoc.stockDecremente &&
-        currentDoc.lignes &&
-        currentDoc.lignes.length > 0
-      ) {
-        stockRestored = await restoreStockForFactureLines(tenantId, currentDoc.lignes);
-      }
-
-      await updateTenantDoc(tenantId, "factures", id, { 
-        statut,
-        ...(statut === "payee" && !currentDoc.datePaiement ? { datePaiement: new Date().toISOString() } : {}),
-        ...(stockRestored ? { stockDecremente: false } : {})
-      });
-      return true;
+      return executeUpdateFactureStatutMutation(tenantId, { id, statut });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });

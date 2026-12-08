@@ -1,17 +1,17 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Reservation, Stay, getReservationStays, isProformaDocument, isOfficialInvoice, type Facture } from "@shared/api";
-import { toHotelYMD, addDaysToYMD, parseHotelYMDToNoon } from "@shared/hotelDates";
+import { Reservation, Stay, Chambre, ChambreMaintenance, getReservationStays, isProformaDocument, isOfficialInvoice, type Facture } from "@shared/api";
+import { toHotelYMD, addDaysToYMD, parseHotelYMDToNoon, isValidYMD, parseHourFromHHmm } from "@shared/hotelDates";
 import { calculateHebergementInvoiceLines } from "@shared/domain/hebergementBilling";
+import { assertReservationStaysValid, collectStaysRoomLockIds } from "@shared/domain/hebergementAvailability";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
-import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
+import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc, getTenantCollection, getTenantDoc, cleanData } from "./utils";
 import { where, runTransaction, doc } from "firebase/firestore";
 import { db } from "@/services/firebase";
-import { useCreateFacture, generateSequentialDocumentNumber } from "./factures";
+import { useCreateFacture, resolveCounterDescriptor } from "./factures";
 import { eachDayOfInterval, addDays } from "date-fns";
 import { fetchDoc } from "./utils";
-import { Chambre } from "@shared/api";
 import { TenantConfig, DEFAULT_HEBERGEMENT_TAXES, HebergementTaxe } from "@shared/tenant";
 
 export const reservationsKeys = {
@@ -117,6 +117,49 @@ export function isRoomReservedDuring(
   });
 }
 
+/**
+ * Prédicat horaire dédié à la vue Jour 24h (E21).
+ * - Nuit intermédiaire : occupée 24h/24 (0..23)
+ * - Jour d'arrivée : occupée à partir de checkInHour (défaut 14h)
+ * - Jour de départ : occupée strictement avant checkOutHour (défaut 11h)
+ */
+export function isRoomReservedAtHour(
+  r: Reservation,
+  roomId: string,
+  dateYMD: string,
+  hour: number,
+  checkInHour?: string,
+  checkOutHour?: string
+): boolean {
+  if (!isValidYMD(dateYMD)) return false;
+  if (r.statut === "annulee" || r.statut === "no_show") return false;
+
+  const inHour = parseHourFromHHmm(checkInHour, 14);
+  const outHour = parseHourFromHHmm(checkOutHour, 11);
+
+  return getReservationStays(r).some((s) => {
+    if (s.statut === "annulee" || s.statut === "no_show") return false;
+    if (s.chambreId !== roomId) return false;
+    const sStartYMD = toHotelYMD(s.dateDebut);
+    if (!sStartYMD) return false;
+    let sEndYMD = toHotelYMD(s.dateFin);
+    if (!sEndYMD || sEndYMD <= sStartYMD) {
+      sEndYMD = addDaysToYMD(sStartYMD, 1);
+    }
+
+    if (dateYMD > sStartYMD && dateYMD < sEndYMD) {
+      return true;
+    }
+    if (dateYMD === sStartYMD) {
+      return hour >= inHour;
+    }
+    if (dateYMD === sEndYMD) {
+      return hour < outHour;
+    }
+    return false;
+  });
+}
+
 export function useRestoReservations() {
   const { tenantId } = useTenant();
   const { user } = useAuth();
@@ -146,15 +189,14 @@ export function useHebergementReservations() {
 export function useTodayRestoReservations() {
   const { tenantId } = useTenant();
   const { user } = useAuth();
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  
+  const todayYMD = toHotelYMD(new Date());
+
   return useQuery({
     queryKey: reservationsKeys.today(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       const all = await fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "restaurant"));
-      return all.filter((r) => new Date(r.dateDebut).setHours(0, 0, 0, 0) === today.getTime());
+      return all.filter((r) => toHotelYMD(r.dateDebut) === todayYMD);
     },
     enabled: !!tenantId,
   });
@@ -337,65 +379,91 @@ export async function generateHebergementInvoice(
       return { ...existingFacture, ...updates };
     }
 
-    // CAS B : L'utilisateur veut une FACTURE DÉFINITIVE et une proforma existe -> CONVERSION EN PLACE (Évite le doublon)
+    // CAS B : L'utilisateur veut une FACTURE DÉFINITIVE et une proforma existe -> CONVERSION EN PLACE ATOMIQUE
     if (docType === "facture" && existingProformas.length > 0) {
       const proformaToConvert = existingProformas[0];
+      const prefix = configDoc?.invoicePrefix || "RESI";
+      const counterDesc = resolveCounterDescriptor(tenantId, "facture", proformaToConvert.date, prefix);
+      const proformaRef = getTenantDoc(tenantId, "factures", proformaToConvert.id);
+      const resRef = getTenantDoc(tenantId, "reservations", reservation.id);
+      const nowIso = new Date().toISOString();
 
-      // Annuler d'éventuelles autres proformas orphelines
-      for (let i = 1; i < existingProformas.length; i++) {
-        try {
-          await updateTenantDoc(tenantId, "factures", existingProformas[i].id, {
-            statut: "annulee",
-            notes: `Proforma doublon annulée au profit de ${proformaToConvert.numero}`,
-          });
-        } catch (e) {}
-      }
+      return runTransaction(db, async (tx) => {
+        // 1. Toutes les lectures atomiques
+        const [proformaSnap, resSnap] = await Promise.all([
+          tx.get(proformaRef),
+          tx.get(resRef),
+        ]);
+        const currentProforma = proformaSnap.exists()
+          ? ({ id: proformaSnap.id, ...proformaSnap.data() } as any)
+          : proformaToConvert;
 
-      // Si c'était un devis ou une proforma, attribution d'un vrai numéro de facture officiel séquentiel
-      let officialNumero = proformaToConvert.numero;
-      if (isProformaDocument(proformaToConvert)) {
-        officialNumero = await generateSequentialDocumentNumber(
-          tenantId,
-          "facture",
-          proformaToConvert.date,
-          configDoc?.invoicePrefix || "RESI"
+        const needsNumber = isProformaDocument(currentProforma);
+        const counterSnap = needsNumber ? await tx.get(counterDesc.counterRef) : null;
+
+        // 2. Calculs
+        let officialNumero = currentProforma.numero;
+        let counterExists = false;
+        let nextSequence = 1;
+        if (needsNumber && counterSnap) {
+          counterExists = counterSnap.exists();
+          nextSequence = counterExists ? Number(counterSnap.data()?.current || 0) + 1 : 1;
+          officialNumero = `${counterDesc.yearPrefix}${String(nextSequence).padStart(4, "0")}`;
+        }
+
+        const updates: any = {
+          typeDocument: "facture",
+          numero: officialNumero,
+          numeroProformaInitiale: currentProforma.numeroProformaInitiale || currentProforma.numero,
+          dateProformaInitiale: currentProforma.dateProformaInitiale || currentProforma.date,
+          lignes,
+          sousTotal: total,
+          totalTTC: total,
+          stayIds: targetedStayIds,
+          reservationId: reservation.id,
+          accompte: (reservation as any).accompte ?? currentProforma.accompte ?? 0,
+          methodePaiementAccompte: (reservation as any).methodePaiementAccompte || currentProforma.methodePaiementAccompte || "especes",
+          updatedAt: nowIso,
+        };
+        if (reservation.clientId) updates.clientId = reservation.clientId;
+        if (cli?.nom) updates.clientNom = cli.nom;
+        if (cli?.telephone) updates.clientTelephone = cli.telephone;
+        if (cli?.email) updates.clientEmail = cli.email;
+        if (cli?.adresse) updates.clientAdresse = cli.adresse;
+        if (cli?.agenceVoyage) updates.agenceVoyage = cli.agenceVoyage;
+
+        const latestResStays =
+          resSnap.exists() && Array.isArray((resSnap.data() as any)?.stays)
+            ? getReservationStays({ id: resSnap.id, ...(resSnap.data() as any) } as Reservation)
+            : allStays;
+        const updatedStays = latestResStays.map((s) =>
+          targetedStays.some((ts) => ts.id === s.id) ? { ...s, invoiceId: proformaToConvert.id } : s
         );
-      }
 
-      const updates: any = {
-        typeDocument: "facture",
-        numero: officialNumero,
-        numeroProformaInitiale: proformaToConvert.numeroProformaInitiale || proformaToConvert.numero,
-        dateProformaInitiale: proformaToConvert.dateProformaInitiale || proformaToConvert.date,
-        lignes,
-        sousTotal: total,
-        totalTTC: total,
-        stayIds: targetedStayIds,
-        reservationId: reservation.id,
-        accompte: (reservation as any).accompte ?? proformaToConvert.accompte ?? 0,
-        methodePaiementAccompte: (reservation as any).methodePaiementAccompte || proformaToConvert.methodePaiementAccompte || "especes",
-        updatedAt: new Date().toISOString(),
-      };
-      if (reservation.clientId) updates.clientId = reservation.clientId;
-      if (cli?.nom) updates.clientNom = cli.nom;
-      if (cli?.telephone) updates.clientTelephone = cli.telephone;
-      if (cli?.email) updates.clientEmail = cli.email;
-      if (cli?.adresse) updates.clientAdresse = cli.adresse;
-      if (cli?.agenceVoyage) updates.agenceVoyage = cli.agenceVoyage;
-
-      await updateTenantDoc(tenantId, "factures", proformaToConvert.id, updates);
-
-      try {
-        const updatedStays = allStays.map((s) => {
-          if (targetedStays.some((ts) => ts.id === s.id)) {
-            return { ...s, invoiceId: proformaToConvert.id };
+        // 3. Toutes les écritures atomiques
+        if (needsNumber) {
+          if (!counterExists) {
+            tx.set(counterDesc.counterRef, { current: 1 });
+          } else {
+            tx.update(counterDesc.counterRef, { current: nextSequence });
           }
-          return s;
-        });
-        await updateTenantDoc(tenantId, "reservations", reservation.id, { stays: updatedStays });
-      } catch (err) {}
+        }
 
-      return { ...proformaToConvert, ...updates };
+        for (let i = 1; i < existingProformas.length; i++) {
+          tx.update(getTenantDoc(tenantId, "factures", existingProformas[i].id), cleanData({
+            statut: "annulee",
+            notes: `Proforma doublon annulée au profit de ${officialNumero}`,
+            updatedAt: nowIso,
+          }));
+        }
+
+        tx.update(proformaRef, cleanData(updates));
+        if (resSnap.exists()) {
+          tx.update(resRef, cleanData({ stays: updatedStays, updatedAt: nowIso }));
+        }
+
+        return { ...currentProforma, ...updates };
+      });
     }
 
     // CAS C : L'utilisateur demande une PROFORMA et une proforma existe déjà -> MISE À JOUR EN PLACE (Pas de nouvelle proforma)
@@ -440,62 +508,81 @@ export async function generateHebergementInvoice(
       return { ...activeProforma, ...updates };
     }
 
-    // CAS D : Aucun document existant -> Création officielle avec suite séquentielle distincte
+    // CAS D : Aucun document existant -> Création atomique (compteur + facture + lien séjour réservation)
     const prefix = configDoc?.invoicePrefix || "RESI";
     const dFirstRaw = targetedStays.length > 0 ? new Date(targetedStays[0].dateDebut) : new Date();
     const dFirst = isNaN(dFirstRaw.getTime()) ? new Date() : dFirstRaw;
-    const numero = await generateSequentialDocumentNumber(
-      tenantId,
-      docType,
-      dFirst.toISOString(),
-      prefix
-    );
+    const counterDesc = resolveCounterDescriptor(tenantId, docType, dFirst.toISOString(), prefix);
+    const newFactureRef = doc(getTenantCollection(tenantId, "factures"));
+    const resRef = getTenantDoc(tenantId, "reservations", reservation.id);
+    const nowIso = new Date().toISOString();
 
     const parsedDue = reservation.dateDebut ? new Date(reservation.dateDebut) : new Date();
-    const safeDueDateIso = !isNaN(parsedDue.getTime()) ? parsedDue.toISOString() : new Date().toISOString();
+    const safeDueDateIso = !isNaN(parsedDue.getTime()) ? parsedDue.toISOString() : nowIso;
 
-    const created: any = {
-      numero,
-      typeDocument: docType,
-      date: new Date().toISOString(),
-      dueDate: safeDueDateIso,
-      reservationId: reservation.id,
-      stayIds: targetedStayIds,
-      clientId: reservation.clientId || "",
-      clientNom: cli?.nom ?? (reservation.clientId || "Client"),
-      source: "Hebergement" as const,
-      lignes,
-      sousTotal: total,
-      remisePourcentage: 0,
-      remiseMontant: 0,
-      totalTTC: total,
-      accompte: (reservation as any).accompte || 0,
-      methodePaiementAccompte: (reservation as any).methodePaiementAccompte || "especes",
-      modePaiement: "especes",
-      statut: "emise" as const,
-    };
-    if (cli?.telephone) created.clientTelephone = cli.telephone;
-    if (cli?.email) created.clientEmail = cli.email;
-    if (cli?.adresse) created.clientAdresse = cli.adresse;
-    if (cli?.agenceVoyage) created.agenceVoyage = cli.agenceVoyage;
-    if (reservation.createdBy) created.createdBy = reservation.createdBy;
+    return runTransaction(db, async (tx) => {
+      // 1. Lectures atomiques
+      const [counterSnap, resSnap] = await Promise.all([
+        tx.get(counterDesc.counterRef),
+        tx.get(resRef),
+      ]);
 
-    const createdDoc = await createDoc<any>(tenantId, "factures", created);
+      // 2. Calculs
+      const counterExists = counterSnap.exists();
+      const nextSequence = counterExists ? Number(counterSnap.data()?.current || 0) + 1 : 1;
+      const numero = `${counterDesc.yearPrefix}${String(nextSequence).padStart(4, "0")}`;
 
-    // Mettre à jour les séjours dans la réservation avec invoiceId
-    try {
-      const updatedStays = allStays.map((s) => {
-        if (targetedStays.some((ts) => ts.id === s.id)) {
-          return { ...s, invoiceId: createdDoc.id };
-        }
-        return s;
-      });
-      await updateTenantDoc(tenantId, "reservations", reservation.id, { stays: updatedStays });
-    } catch (err) {
-      console.warn("Could not update stays in reservation with invoiceId", err);
-    }
+      const created: any = {
+        numero,
+        typeDocument: docType,
+        date: nowIso,
+        dueDate: safeDueDateIso,
+        reservationId: reservation.id,
+        stayIds: targetedStayIds,
+        clientId: reservation.clientId || "",
+        clientNom: cli?.nom ?? (reservation.clientId || "Client"),
+        source: "Hebergement" as const,
+        lignes,
+        sousTotal: total,
+        remisePourcentage: 0,
+        remiseMontant: 0,
+        totalTTC: total,
+        accompte: (reservation as any).accompte || 0,
+        methodePaiementAccompte: (reservation as any).methodePaiementAccompte || "especes",
+        modePaiement: "especes",
+        statut: "emise" as const,
+        tenantId,
+        createdAt: nowIso,
+      };
+      if (cli?.telephone) created.clientTelephone = cli.telephone;
+      if (cli?.email) created.clientEmail = cli.email;
+      if (cli?.adresse) created.clientAdresse = cli.adresse;
+      if (cli?.agenceVoyage) created.agenceVoyage = cli.agenceVoyage;
+      if (reservation.createdBy) created.createdBy = reservation.createdBy;
+      const sanitizedCreated = cleanData(created);
 
-    return createdDoc;
+      const latestResStays =
+        resSnap.exists() && Array.isArray((resSnap.data() as any)?.stays)
+          ? getReservationStays({ id: resSnap.id, ...(resSnap.data() as any) } as Reservation)
+          : allStays;
+      const updatedStays = latestResStays.map((s) =>
+        targetedStays.some((ts) => ts.id === s.id) ? { ...s, invoiceId: newFactureRef.id } : s
+      );
+
+      // 3. Écritures atomiques
+      if (!counterExists) {
+        tx.set(counterDesc.counterRef, { current: 1 });
+      } else {
+        tx.update(counterDesc.counterRef, { current: nextSequence });
+      }
+
+      tx.set(newFactureRef, sanitizedCreated);
+      if (resSnap.exists()) {
+        tx.update(resRef, cleanData({ stays: updatedStays, updatedAt: nowIso }));
+      }
+
+      return { id: newFactureRef.id, ...sanitizedCreated };
+    });
   } catch (error) {
     console.error("Erreur lors de la génération de la facture:", error);
     throw error;
@@ -529,6 +616,83 @@ export function useGenerateHebergementInvoice() {
   });
 }
 
+export async function executeCreateHebergementReservation(
+  tenantId: string,
+  payload: Omit<Reservation, "id" | "type" | "gracePeriodMinutes"> & { type?: "hebergement" },
+  userEmail?: string | null
+): Promise<Reservation> {
+  const chambreIds =
+    payload.chambreIds && payload.chambreIds.length > 0
+      ? payload.chambreIds
+      : payload.chambreId
+      ? [payload.chambreId]
+      : [];
+  const primaryChambreId = chambreIds[0] || payload.chambreId || "";
+
+  const createdBy = (payload as any).createdBy || userEmail || undefined;
+  const r: any = {
+    type: "hebergement",
+    gracePeriodMinutes: 0,
+    ...payload,
+    chambreIds,
+    chambreId: primaryChambreId,
+    ...(createdBy ? { createdBy } : {}),
+  };
+
+  const stays = getReservationStays(r as Reservation);
+  const isActive = r.statut !== "annulee";
+
+  if (isActive) {
+    const [existingReservations, maintenances, rooms] = await Promise.all([
+      fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "hebergement")),
+      fetchCollection<ChambreMaintenance>(tenantId, "chambresMaintenance"),
+      fetchCollection<Chambre>(tenantId, "chambres"),
+    ]);
+    assertReservationStaysValid(stays, existingReservations, maintenances, rooms);
+  }
+
+  const locks = isActive ? collectStaysRoomLockIds(stays) : [];
+  const newResRef = doc(getTenantCollection(tenantId, "reservations"));
+  const nowIso = new Date().toISOString();
+
+  return runTransaction(db, async (tx) => {
+    const lockReads = await Promise.all(
+      locks.map(async (l) => {
+        const ref = getTenantDoc(tenantId, "roomLocks", l.lockId);
+        const snap = await tx.get(ref);
+        return { ...l, ref, snap };
+      })
+    );
+
+    for (const l of lockReads) {
+      if (l.snap.exists() && l.snap.data()?.reservationId !== newResRef.id) {
+        throw new Error(
+          `Conflit de réservation : la chambre est déjà occupée pour la nuit du ${l.nightYMD}.`
+        );
+      }
+    }
+
+    const sanitizedRes = cleanData({ ...r, tenantId, createdAt: nowIso });
+    tx.set(newResRef, sanitizedRes);
+
+    for (const l of lockReads) {
+      tx.set(
+        l.ref,
+        cleanData({
+          reservationId: newResRef.id,
+          chambreId: l.chambreId,
+          date: l.nightYMD,
+          statut: r.statut || "confirmee",
+          tenantId,
+          createdAt: nowIso,
+        })
+      );
+    }
+
+    return { id: newResRef.id, ...sanitizedRes } as Reservation;
+  });
+}
+
 export function useCreateHebergementReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
@@ -536,22 +700,7 @@ export function useCreateHebergementReservation() {
   return useMutation({
     mutationFn: async (payload: Omit<Reservation, "id" | "type" | "gracePeriodMinutes"> & { type?: "hebergement" }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      const chambreIds = payload.chambreIds && payload.chambreIds.length > 0
-        ? payload.chambreIds
-        : (payload.chambreId ? [payload.chambreId] : []);
-      const primaryChambreId = chambreIds[0] || payload.chambreId || "";
-      
-      const createdBy = (payload as any).createdBy || user?.email || undefined;
-      const r: any = {
-        type: "hebergement",
-        gracePeriodMinutes: 0,
-        ...payload,
-        chambreIds,
-        chambreId: primaryChambreId,
-        ...(createdBy ? { createdBy } : {}),
-      };
-      const created = await createDoc<Reservation>(tenantId, "reservations", r);
-      return created;
+      return executeCreateHebergementReservation(tenantId, payload, user?.email);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
@@ -579,6 +728,174 @@ export function findSupersedingOfficialInvoice(
   });
 }
 
+export async function executeUpdateHebergementReservation(
+  tenantId: string,
+  payload: Partial<Reservation> & { id: string },
+  userEmail?: string | null
+) {
+  const { id, ...rawData } = payload;
+  const data: Partial<Reservation> = { ...rawData };
+
+  if (data.chambreIds && data.chambreIds.length > 0 && !data.chambreId) {
+    data.chambreId = data.chambreIds[0];
+  }
+  if (!data.updatedBy && userEmail) {
+    data.updatedBy = userEmail;
+  }
+
+  const prev = await fetchDoc<Reservation>(tenantId, "reservations", id);
+  const merged = { ...prev, ...data, id } as Reservation;
+  const nextStays = getReservationStays(merged);
+
+  const datesOrRoomsChanged =
+    data.stays !== undefined ||
+    data.chambreIds !== undefined ||
+    data.chambreId !== undefined ||
+    data.dateDebut !== undefined ||
+    data.dateFin !== undefined ||
+    data.chambresDetails !== undefined;
+  const reactivated = prev?.statut === "annulee" && merged.statut !== "annulee";
+
+  if (merged.statut !== "annulee" && (!prev || datesOrRoomsChanged || reactivated)) {
+    const [existingReservations, maintenances, rooms] = await Promise.all([
+      fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "hebergement")),
+      fetchCollection<ChambreMaintenance>(tenantId, "chambresMaintenance"),
+      fetchCollection<Chambre>(tenantId, "chambres"),
+    ]);
+    const prevRoomIds = new Set(prev ? getReservationStays(prev).map((s) => s.chambreId) : []);
+    const addingNewRoom = nextStays.some((s) => !prevRoomIds.has(s.chambreId));
+    assertReservationStaysValid(nextStays, existingReservations, maintenances, rooms, {
+      excludeReservationId: id,
+      allowArchivedRooms: !addingNewRoom && !reactivated,
+    });
+  }
+
+  const oldLockDescriptors =
+    prev && prev.statut !== "annulee" ? collectStaysRoomLockIds(getReservationStays(prev)) : [];
+  const newLockDescriptors =
+    merged.statut !== "annulee" ? collectStaysRoomLockIds(nextStays) : [];
+
+  const allLockIds = Array.from(
+    new Set([
+      ...oldLockDescriptors.map((l) => l.lockId),
+      ...newLockDescriptors.map((l) => l.lockId),
+    ])
+  );
+  const newLockIdsSet = new Set(newLockDescriptors.map((l) => l.lockId));
+  const resRef = getTenantDoc(tenantId, "reservations", id);
+  const nowIso = new Date().toISOString();
+
+  await runTransaction(db, async (tx) => {
+    const [resSnap, ...lockSnaps] = await Promise.all([
+      tx.get(resRef),
+      ...allLockIds.map(async (lockId) => {
+        const ref = getTenantDoc(tenantId, "roomLocks", lockId);
+        const snap = await tx.get(ref);
+        return { lockId, ref, snap };
+      }),
+    ]);
+
+    const lockMap = new Map(lockSnaps.map((l) => [l.lockId, l]));
+
+    for (const nl of newLockDescriptors) {
+      const read = lockMap.get(nl.lockId);
+      if (read && read.snap.exists() && read.snap.data()?.reservationId !== id) {
+        throw new Error(
+          `Conflit de réservation : la chambre est déjà occupée pour la nuit du ${nl.nightYMD}.`
+        );
+      }
+    }
+
+    const latestRes = resSnap.exists()
+      ? ({ id: resSnap.id, ...resSnap.data(), ...data } as Reservation)
+      : merged;
+
+    tx.update(resRef, cleanData({ ...data, updatedAt: nowIso }));
+
+    for (const ol of oldLockDescriptors) {
+      if (!newLockIdsSet.has(ol.lockId)) {
+        const read = lockMap.get(ol.lockId);
+        if (read && read.snap.exists() && read.snap.data()?.reservationId === id) {
+          tx.delete(read.ref);
+        }
+      }
+    }
+
+    for (const nl of newLockDescriptors) {
+      const read = lockMap.get(nl.lockId);
+      if (read) {
+        tx.set(
+          read.ref,
+          cleanData({
+            reservationId: id,
+            chambreId: nl.chambreId,
+            date: nl.nightYMD,
+            statut: latestRes.statut || "confirmee",
+            tenantId,
+            updatedAt: nowIso,
+          })
+        );
+      }
+    }
+  });
+
+  // Synchroniser STRICTEMENT avec les factures appartenant à cette réservation (requête ciblée sans scan complet)
+  const facturesByRes = await fetchCollection<any>(tenantId, "factures", where("reservationId", "==", id));
+  const stayInvoiceIds = (prev?.stays || []).map((s: any) => s.invoiceId).filter(Boolean);
+  let extraFactures: any[] = [];
+  if (stayInvoiceIds.length > 0) {
+    const fetched = await Promise.all(
+      stayInvoiceIds.map((invId: string) => fetchDoc<any>(tenantId, "factures", invId))
+    );
+    extraFactures = fetched.filter(Boolean);
+  }
+  const facturesMap = new Map<string, any>();
+  facturesByRes.forEach((f) => facturesMap.set(f.id, f));
+  extraFactures.forEach((f) => facturesMap.set(f.id, f));
+  const facturesLies = Array.from(facturesMap.values());
+
+  if (facturesLies && facturesLies.length > 0) {
+    for (const f of facturesLies) {
+      const supersedingOfficial = findSupersedingOfficialInvoice(f, facturesLies);
+      if (supersedingOfficial && isProformaDocument(f) && f.statut !== "annulee") {
+        try {
+          await updateTenantDoc(tenantId, "factures", f.id, {
+            statut: "annulee",
+            notes: `Proforma remplacée par la Facture Définitive ${supersedingOfficial.numero}`,
+          });
+        } catch (e) {}
+        continue;
+      }
+      if (f.statut === "payee") {
+        continue;
+      }
+      const invUpdates: any = {};
+      if (data.accompte !== undefined) {
+        invUpdates.accompte = Number(data.accompte || 0);
+      }
+      if (data.methodePaiementAccompte) {
+        invUpdates.methodePaiementAccompte = data.methodePaiementAccompte;
+      }
+      if (data.clientId && data.clientId !== f.clientId) {
+        const cli = await fetchDoc<any>(tenantId, "clients", data.clientId);
+        if (cli) {
+          invUpdates.clientId = cli.id;
+          invUpdates.clientNom = cli.nom || "Client";
+          invUpdates.clientTelephone = cli.telephone || "";
+          invUpdates.clientEmail = cli.email || "";
+          invUpdates.clientAdresse = cli.adresse || "";
+          invUpdates.agenceVoyage = cli.agenceVoyage || "";
+        }
+      }
+      if (Object.keys(invUpdates).length > 0) {
+        await updateTenantDoc(tenantId, "factures", f.id, invUpdates);
+      }
+    }
+  }
+
+  return { id, ...data };
+}
+
 export function useUpdateHebergementReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
@@ -586,79 +903,7 @@ export function useUpdateHebergementReservation() {
   return useMutation({
     mutationFn: async (payload: Partial<Reservation> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      const { id, ...data } = payload;
-      
-      if (data.chambreIds && data.chambreIds.length > 0 && !data.chambreId) {
-        data.chambreId = data.chambreIds[0];
-      }
-
-      if (!data.updatedBy && user?.email) {
-        data.updatedBy = user.email;
-      }
-      
-      // On récupère l'ancienne réservation pour voir si le statut ou les montants changent
-      const prev = await fetchDoc<Reservation>(tenantId, "reservations", id);
-      
-      await updateTenantDoc(tenantId, "reservations", id, data);
-      const mergedReservation = { ...prev, ...data, id } as Reservation;
-
-      // Synchroniser STRICTEMENT avec les factures appartenant à cette réservation (requête ciblée sans scan complet)
-      const facturesByRes = await fetchCollection<any>(tenantId, "factures", where("reservationId", "==", id));
-      const stayInvoiceIds = (prev?.stays || []).map((s: any) => s.invoiceId).filter(Boolean);
-      let extraFactures: any[] = [];
-      if (stayInvoiceIds.length > 0) {
-        const fetched = await Promise.all(
-          stayInvoiceIds.map((invId: string) => fetchDoc<any>(tenantId, "factures", invId))
-        );
-        extraFactures = fetched.filter(Boolean);
-      }
-      const facturesMap = new Map<string, any>();
-      facturesByRes.forEach((f) => facturesMap.set(f.id, f));
-      extraFactures.forEach((f) => facturesMap.set(f.id, f));
-      const facturesLies = Array.from(facturesMap.values());
-
-      if (facturesLies && facturesLies.length > 0) {
-        for (const f of facturesLies) {
-          const supersedingOfficial = findSupersedingOfficialInvoice(f, facturesLies);
-          if (supersedingOfficial && isProformaDocument(f) && f.statut !== "annulee") {
-            // Proforma obsolète : annulée uniquement si une facture officielle couvre le(s) même(s) séjour(s)
-            try {
-              await updateTenantDoc(tenantId, "factures", f.id, {
-                statut: "annulee",
-                notes: `Proforma remplacée par la Facture Définitive ${supersedingOfficial.numero}`,
-              });
-            } catch (e) {}
-            continue;
-          }
-          // Si la facture est déjà soldée, on ne modifie pas son acompte ni son client rétroactivement
-          if (f.statut === "payee") {
-            continue;
-          }
-          const invUpdates: any = {};
-          if (data.accompte !== undefined) {
-            invUpdates.accompte = Number(data.accompte || 0);
-          }
-          if (data.methodePaiementAccompte) {
-            invUpdates.methodePaiementAccompte = data.methodePaiementAccompte;
-          }
-          if (data.clientId && data.clientId !== f.clientId) {
-            const cli = await fetchDoc<any>(tenantId, "clients", data.clientId);
-            if (cli) {
-              invUpdates.clientId = cli.id;
-              invUpdates.clientNom = cli.nom || "Client";
-              invUpdates.clientTelephone = cli.telephone || "";
-              invUpdates.clientEmail = cli.email || "";
-              invUpdates.clientAdresse = cli.adresse || "";
-              invUpdates.agenceVoyage = cli.agenceVoyage || "";
-            }
-          }
-          if (Object.keys(invUpdates).length > 0) {
-            await updateTenantDoc(tenantId, "factures", f.id, invUpdates);
-          }
-        }
-      }
-      
-      return { id, ...data };
+      return executeUpdateHebergementReservation(tenantId, payload, user?.email);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
@@ -680,6 +925,58 @@ export function useAssignTable() {
   });
 }
 
+export async function executeDeleteHebergementReservation(
+  tenantId: string,
+  id: string
+): Promise<string> {
+  const facturesLies = await fetchCollection<any>(
+    tenantId,
+    "factures",
+    where("reservationId", "==", id)
+  );
+
+  const officialOrPaid = facturesLies.find(
+    (f) =>
+      isOfficialInvoice(f) ||
+      f.statut === "payee" ||
+      (Number(f.accompte || 0) > 0 && f.statut !== "annulee")
+  );
+  if (officialOrPaid) {
+    throw new Error(
+      `Suppression impossible : la facture officielle ${officialOrPaid.numero} est rattachée à cette réservation. Pour respecter les normes comptables et fiscales, une facture officielle ne peut pas être supprimée. Veuillez annuler la réservation au lieu de la supprimer.`
+    );
+  }
+
+  const prev = await fetchDoc<Reservation>(tenantId, "reservations", id);
+  const lockDescriptors = prev ? collectStaysRoomLockIds(getReservationStays(prev)) : [];
+  const resRef = getTenantDoc(tenantId, "reservations", id);
+
+  await runTransaction(db, async (tx) => {
+    const [resSnap, ...lockSnaps] = await Promise.all([
+      tx.get(resRef),
+      ...lockDescriptors.map(async (l) => {
+        const ref = getTenantDoc(tenantId, "roomLocks", l.lockId);
+        const snap = await tx.get(ref);
+        return { ref, snap };
+      }),
+    ]);
+
+    for (const facture of facturesLies) {
+      tx.delete(getTenantDoc(tenantId, "factures", facture.id));
+    }
+    if (resSnap.exists()) {
+      tx.delete(resRef);
+    }
+    for (const { ref, snap } of lockSnaps) {
+      if (snap.exists() && (!snap.data()?.reservationId || snap.data()?.reservationId === id)) {
+        tx.delete(ref);
+      }
+    }
+  });
+
+  return id;
+}
+
 export function useDeleteHebergementReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
@@ -687,29 +984,7 @@ export function useDeleteHebergementReservation() {
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-
-      // Chercher si des factures sont liées à cette réservation
-      const facturesLies = await fetchCollection<any>(tenantId, "factures", where("reservationId", "==", id));
-      
-      // Sécurité absolue des données en production :
-      // Interdiction formelle de supprimer une réservation liée à une facture officielle ou réglée
-      const officialOrPaid = facturesLies.find(
-        (f) => isOfficialInvoice(f) || f.statut === "payee" || (Number(f.accompte || 0) > 0 && f.statut !== "annulee")
-      );
-      if (officialOrPaid) {
-        throw new Error(
-          `Suppression impossible : la facture officielle ${officialOrPaid.numero} est rattachée à cette réservation. Pour respecter les normes comptables et fiscales, une facture officielle ne peut pas être supprimée. Veuillez annuler la réservation au lieu de la supprimer.`
-        );
-      }
-
-      // Supprimer uniquement les brouillons / proformas associés non encaissés
-      for (const facture of facturesLies) {
-        await deleteTenantDoc(tenantId, "factures", facture.id);
-      }
-
-      // Supprimer la réservation
-      await deleteTenantDoc(tenantId, "reservations", id);
-      return id;
+      return executeDeleteHebergementReservation(tenantId, id);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });

@@ -318,4 +318,44 @@ describe("firestore.rules — Isolation multi-tenant & RBAC (C03, ADR-002)", () 
       .firestore();
     await assertSucceeds(getDoc(doc(superDb, "superadmin/global")));
   });
+
+  it("protège /tenants/{tenantId}/roomLocks/{lockId} selon le rôle et l'isolation tenant (E20)", async () => {
+    const receptionADb = testEnv
+      .authenticatedContext("u-rec", {
+        tenantId: "tenant-a",
+        role: "reception",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const serveurADb = testEnv
+      .authenticatedContext("u-srv", {
+        tenantId: "tenant-a",
+        role: "serveur",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const receptionBDb = testEnv
+      .authenticatedContext("u-rec-b", {
+        tenantId: "tenant-b",
+        role: "reception",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+
+    const lockPath = "tenants/tenant-a/roomLocks/ch101_2026-05-10";
+    await assertSucceeds(
+      setDoc(doc(receptionADb, lockPath), {
+        reservationId: "res-1",
+        chambreId: "ch101",
+        date: "2026-05-10",
+      })
+    );
+    await assertSucceeds(getDoc(doc(receptionADb, lockPath)));
+
+    // Un rôle restaurant (serveur) ou un autre tenant (tenant-b) ne peut ni lire ni écrire un verrou hébergement
+    await assertFails(getDoc(doc(serveurADb, lockPath)));
+    await assertFails(setDoc(doc(serveurADb, lockPath), { reservationId: "hijack" }));
+    await assertFails(getDoc(doc(receptionBDb, lockPath)));
+    await assertFails(setDoc(doc(receptionBDb, lockPath), { reservationId: "cross-tenant" }));
+  });
 });

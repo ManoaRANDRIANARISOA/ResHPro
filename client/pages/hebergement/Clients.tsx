@@ -29,6 +29,7 @@ import {
   useDeleteClient,
   useHebergementReservations,
   useChambres,
+  findPotentialDuplicateClients,
 } from "@/services/api";
 import { useNavigate } from "react-router-dom";
 import { useTenant } from "@/contexts/TenantContext";
@@ -202,11 +203,16 @@ export default function HebergementClients() {
 
     setIsSubmittingNewClient(true);
     try {
-      const existing = (clientsData || []).find(
-        (c) => c.nom.trim().toLowerCase() === cleanNom.toLowerCase()
+      const { exactMatch } = findPotentialDuplicateClients(
+        {
+          nom: cleanNom,
+          telephone: newClientForm.telephone.trim(),
+          email: newClientForm.email.trim(),
+        },
+        clientsData || []
       );
-      if (existing) {
-        setSelectedId(existing.id);
+      if (exactMatch) {
+        setSelectedId(exactMatch.id);
         setNewClientModalOpen(false);
         setNewClientForm({
           nom: "",
@@ -218,7 +224,7 @@ export default function HebergementClients() {
         });
         setSnackbar({
           open: true,
-          message: `Le client "${existing.nom}" existe déjà. Sa fiche a été automatiquement sélectionnée.`,
+          message: `Le client "${exactMatch.nom}" avec les mêmes coordonnées existe déjà. Sa fiche a été sélectionnée.`,
           severity: "info",
         });
         return;
@@ -231,6 +237,7 @@ export default function HebergementClients() {
         agenceVoyage: newClientForm.agenceVoyage.trim() || undefined,
         origine: newClientForm.origine.trim() || undefined,
         type: newClientForm.type || "Particulier",
+        forceCreate: true,
       });
       setNewClientModalOpen(false);
       setNewClientForm({
@@ -265,7 +272,7 @@ export default function HebergementClients() {
     if (!selectedId || isReadOnly) return;
     try {
       const clientName = selected?.nom || "Client";
-      await deleteClient.mutateAsync(selectedId);
+      const result = await deleteClient.mutateAsync(selectedId);
       setDeleteConfirmOpen(false);
       const remaining = (clientsData || []).filter((c) => c.id !== selectedId);
       if (remaining.length > 0) {
@@ -275,7 +282,10 @@ export default function HebergementClients() {
       }
       setSnackbar({
         open: true,
-        message: `Fiche client "${clientName}" supprimée avec succès.`,
+        message:
+          result?.action === "archived"
+            ? `Fiche client "${clientName}" archivée (historique conservé).`
+            : `Fiche client "${clientName}" supprimée avec succès.`,
         severity: "success",
       });
     } catch (e: any) {
@@ -776,6 +786,69 @@ export default function HebergementClients() {
                 }
                 autoFocus
               />
+              {(() => {
+                const { exactMatch, homonyms } = findPotentialDuplicateClients(
+                  {
+                    nom: newClientForm.nom,
+                    telephone: newClientForm.telephone,
+                    email: newClientForm.email,
+                  },
+                  clientsData || []
+                );
+                if (exactMatch) {
+                  return (
+                    <Alert
+                      severity="warning"
+                      action={
+                        <Button
+                          size="small"
+                          color="inherit"
+                          onClick={() => {
+                            setSelectedId(exactMatch.id);
+                            setNewClientModalOpen(false);
+                          }}
+                        >
+                          Ouvrir
+                        </Button>
+                      }
+                    >
+                      Doublon exact détecté ({exactMatch.nom}
+                      {exactMatch.telephone ? ` · ${exactMatch.telephone}` : ""}).
+                    </Alert>
+                  );
+                }
+                if (homonyms.length > 0) {
+                  return (
+                    <Alert severity="info">
+                      <Typography variant="caption" sx={{ display: "block", fontWeight: 700, mb: 0.5 }}>
+                        {homonyms.length} homonyme(s) existant(s) :
+                      </Typography>
+                      <Stack spacing={0.5}>
+                        {homonyms.slice(0, 3).map((h) => (
+                          <Stack key={h.id} direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+                            <Typography variant="caption">
+                              {h.nom} {h.telephone ? `(${h.telephone})` : "(sans tél.)"}
+                            </Typography>
+                            <Button
+                              size="small"
+                              onClick={() => {
+                                setSelectedId(h.id);
+                                setNewClientModalOpen(false);
+                              }}
+                            >
+                              Sélectionner
+                            </Button>
+                          </Stack>
+                        ))}
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                        Vous pouvez tout de même créer un client homonyme distinct.
+                      </Typography>
+                    </Alert>
+                  );
+                }
+                return null;
+              })()}
               <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", gap: 0.5 }}>
                 <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
                   Remplissage rapide si inconnu :
@@ -853,7 +926,7 @@ export default function HebergementClients() {
             Êtes-vous sûr de vouloir supprimer définitivement le client <strong>{selected?.nom}</strong> ?
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
-            Cette action est irréversible. Elle permet de nettoyer les fiches créées par inadvertance ou en double. Seuls les clients sans réservation ni facture peuvent être supprimés.
+            Si ce client possède des réservations ou des factures, sa fiche sera archivée pour préserver l'historique comptable ; sinon elle sera supprimée définitivement.
           </Typography>
         </DialogContent>
         <DialogActions>

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Box, Tooltip, Typography, Button, Grid } from '@mui/material';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Box, Tooltip, Typography, Button, Grid, Chip, Alert } from '@mui/material';
 import { Reservation, TableResto, Client } from '../../shared/api';
 
 const SERVICE_START = 8; // 8h
@@ -16,7 +16,7 @@ interface DynamicScheduleProps {
   tables: TableResto[];
   clients?: Client[];
   onReservationClick?: (reservation: EnrichedReservation) => void;
-  onReservationUpdate?: (updatedReservations: EnrichedReservation[]) => void;
+  onReservationUpdate?: (updatedReservations: EnrichedReservation[]) => Promise<unknown> | void;
   onMarkNoShow?: (reservationId: string) => void;
 }
 
@@ -203,29 +203,36 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
   const [showTimeControls, setShowTimeControls] = useState(false);
   const [manualArrivalTime, setManualArrivalTime] = useState('');
   const [manualDepartureTime, setManualDepartureTime] = useState('');
-  // État local pour les mises à jour instantanées
+  // État local pour les mises à jour instantanées + suivi de synchronisation
   const [localReservations, setLocalReservations] = useState<EnrichedReservation[]>(reservations);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   
   // Mémoriser les statuts d'affichage pour éviter les recalculs répétitifs
   const displayStatusCache = React.useRef<Map<string, ReservationDisplayInfo>>(new Map());
 
+  const scrollToCurrentTime = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const containerHeight = el.clientHeight;
+    const lineTop = (getCurrentTimeInMinutes() / TOTAL_MINUTES) * el.scrollHeight;
+    const target = Math.max(0, Math.min(lineTop - containerHeight / 2, el.scrollHeight - containerHeight));
+    el.scrollTo({ top: target, behavior: 'smooth' });
+  }, []);
+
   useEffect(() => {
     const interval = setInterval(() => {
       setCurrentTimeMinutes(getCurrentTimeInMinutes());
-    }, 1000);
+    }, 30000);
 
     return () => clearInterval(interval);
   }, []);
 
+  // Centrer uniquement au montage initial sans capturer le scroll utilisateur ensuite
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const containerHeight = el.clientHeight;
-    const lineTop = (currentTimeMinutes / TOTAL_MINUTES) * el.scrollHeight;
-    const target = Math.max(0, Math.min(lineTop - containerHeight / 2, el.scrollHeight - containerHeight));
-    el.scrollTo({ top: target, behavior: 'smooth' });
-  }, [currentTimeMinutes]);
+    scrollToCurrentTime();
+  }, [scrollToCurrentTime]);
 
   // Nettoyer le cache toutes les 30 secondes pour éviter les fuites mémoire
   useEffect(() => {
@@ -238,12 +245,31 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
 
   // Synchroniser les props avec l'état local - OPTIMISÉ
   useEffect(() => {
-    // Ne mettre à jour que si les données ont réellement changé
     const hasChanges = JSON.stringify(reservations) !== JSON.stringify(localReservations);
     if (hasChanges) {
       setLocalReservations(reservations);
+      setHasUnsavedChanges(false);
     }
   }, [reservations]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const notifyParentUpdate = useCallback(
+    async (updatedLocalReservations: EnrichedReservation[]) => {
+      setSyncError(null);
+      if (!onReservationUpdate) {
+        setHasUnsavedChanges(true);
+        return;
+      }
+      setHasUnsavedChanges(true);
+      try {
+        await Promise.resolve(onReservationUpdate(updatedLocalReservations));
+        setHasUnsavedChanges(false);
+      } catch (err: any) {
+        setHasUnsavedChanges(true);
+        setSyncError(err?.message || 'Modifications non enregistrées.');
+      }
+    },
+    [onReservationUpdate]
+  );
 
   const handleReservationClick = (reservation: EnrichedReservation) => {
     setSelectedReservation(reservation);
@@ -270,9 +296,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       setSelectedReservation(updatedReservation);
       
       // Notifier le parent immédiatement
-      if (onReservationUpdate) {
-        onReservationUpdate(updatedLocalReservations);
-      }
+      void notifyParentUpdate(updatedLocalReservations);
     }
   };
 
@@ -293,9 +317,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       setSelectedReservation(updatedReservation);
       
       // Notifier le parent
-      if (onReservationUpdate) {
-        onReservationUpdate(updatedLocalReservations);
-      }
+      void notifyParentUpdate(updatedLocalReservations);
       if (onReservationClick) {
         onReservationClick(updatedReservation);
       }
@@ -319,9 +341,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       setManualArrivalTime('');
       
       // Notifier le parent
-      if (onReservationUpdate) {
-        onReservationUpdate(updatedLocalReservations);
-      }
+      void notifyParentUpdate(updatedLocalReservations);
       if (onReservationClick) {
         onReservationClick(updatedReservation);
       }
@@ -345,9 +365,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       setManualDepartureTime('');
       
       // Notifier le parent
-      if (onReservationUpdate) {
-        onReservationUpdate(updatedLocalReservations);
-      }
+      void notifyParentUpdate(updatedLocalReservations);
       if (onReservationClick) {
         onReservationClick(updatedReservation);
       }
@@ -378,9 +396,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       setManualDepartureTime(currentTime);
       
       // Notifier le parent immédiatement (sans délai)
-      if (onReservationUpdate) {
-        onReservationUpdate(updatedLocalReservations);
-      }
+      void notifyParentUpdate(updatedLocalReservations);
     }
   };
 
@@ -405,9 +421,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       setManualArrivalTime('');
       
       // Notifier le parent immédiatement (sans délai)
-      if (onReservationUpdate) {
-        onReservationUpdate(updatedLocalReservations);
-      }
+      void notifyParentUpdate(updatedLocalReservations);
     }
   };
 
@@ -426,6 +440,17 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
       overflow: 'hidden',
       backgroundColor: '#fafafa'
     }}>
+      {(syncError || hasUnsavedChanges) && (
+        <Box sx={{ px: 1.5, py: 0.75, bgcolor: '#fff', borderBottom: '1px solid #e0e0e0' }}>
+          {syncError ? (
+            <Alert severity="error" onClose={() => setSyncError(null)} sx={{ py: 0 }}>
+              {syncError}
+            </Alert>
+          ) : (
+            <Chip size="small" color="warning" label="Modifications locales non enregistrées" />
+          )}
+        </Box>
+      )}
       {/* Header avec les numéros de table */}
       <Box sx={{ 
         display: 'flex', 
@@ -436,13 +461,23 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
         <Box sx={{ 
           width: '80px', 
           display: 'flex', 
+          flexDirection: 'column',
           alignItems: 'center', 
           justifyContent: 'center',
           borderRight: '1px solid #e0e0e0',
           fontWeight: 'bold',
-          backgroundColor: '#f5f5f5'
+          backgroundColor: '#f5f5f5',
+          gap: 0.25,
         }}>
-          Heures
+          <Typography variant="caption" fontWeight="bold">Heures</Typography>
+          <Button
+            size="small"
+            variant="text"
+            onClick={scrollToCurrentTime}
+            sx={{ minWidth: 0, p: 0, fontSize: '10px', textTransform: 'none', lineHeight: 1 }}
+          >
+            Maintenant
+          </Button>
         </Box>
         {tables.map((table) => (
           <Box key={table.id} sx={{ 
@@ -607,9 +642,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
                                 setLocalReservations(updatedLocalReservations);
                                 
                                 // Notifier le parent immédiatement
-                                if (onReservationUpdate) {
-                                  onReservationUpdate(updatedLocalReservations);
-                                }
+                                void notifyParentUpdate(updatedLocalReservations);
                               }}
                               sx={{ 
                                 fontSize: '11px', 
@@ -644,9 +677,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
                                 setLocalReservations(updatedLocalReservations);
                                 
                                 // Notifier le parent immédiatement
-                                if (onReservationUpdate) {
-                                  onReservationUpdate(updatedLocalReservations);
-                                }
+                                void notifyParentUpdate(updatedLocalReservations);
                               }}
                               sx={{ 
                                 fontSize: '11px', 
@@ -674,9 +705,7 @@ export default function DynamicSchedule({ reservations, tables, clients, onReser
                                   r.id === newUpdatedReservation.id ? newUpdatedReservation : r
                                 );
                                 setLocalReservations(updatedLocalReservations);
-                                if (onReservationUpdate) {
-                                  onReservationUpdate(updatedLocalReservations);
-                                }
+                                void notifyParentUpdate(updatedLocalReservations);
                                 if (onMarkNoShow) {
                                   onMarkNoShow(newUpdatedReservation.id);
                                 }

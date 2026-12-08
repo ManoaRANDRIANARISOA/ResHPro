@@ -1,4 +1,5 @@
 // Types partagés pour ResiPro (Multi-tenant)
+import { addDaysToYMD, toHotelYMD } from "./hotelDates";
 
 export type Role =
   | "admin"
@@ -30,6 +31,8 @@ export interface Client {
   agenceVoyage?: string;
   origine?: string;
   createdBy?: string;
+  archivedAt?: string;
+  archivedBy?: string;
 }
 
 export interface Chambre {
@@ -40,13 +43,53 @@ export interface Chambre {
   tarif_base: number;
   statut: "libre" | "occupee" | "maintenance";
   ordre?: number;
+  archivedAt?: string;
+  archivedBy?: string;
 }
 
 export interface ChambreMaintenance {
   id: string;
   chambreId: string;
-  start: string; // ISO date
-  end: string; // ISO date
+  dateDebut: string; // ISO ou YYYY-MM-DD (canonique)
+  dateFin: string;   // ISO ou YYYY-MM-DD (canonique)
+  notes?: string;
+  resolved?: boolean;
+  // Champs historiques Oka Lodge (ADR-003)
+  start?: string;
+  end?: string;
+}
+
+export function normalizeMaintenanceInterval(
+  m: Pick<ChambreMaintenance, "dateDebut" | "dateFin" | "start" | "end">
+): { startYMD: string; endYMD: string } | null {
+  const startYMD = toHotelYMD(m.dateDebut || m.start);
+  if (!startYMD) return null;
+  let endYMD = toHotelYMD(m.dateFin || m.end);
+  if (!endYMD || endYMD <= startYMD) {
+    endYMD = addDaysToYMD(startYMD, 1);
+  }
+  return { startYMD, endYMD };
+}
+
+export function isRoomInMaintenanceDuring(
+  room: Pick<Chambre, "id" | "statut"> | undefined | null,
+  maintenances: ChambreMaintenance[] | undefined | null,
+  startYMD: string,
+  endYMD: string
+): boolean {
+  if (!room || !startYMD) return false;
+  const effectiveEnd = endYMD && endYMD > startYMD ? endYMD : addDaysToYMD(startYMD, 1);
+  const roomMaintenances = (maintenances || []).filter((m) => m.chambreId === room.id);
+
+  if (roomMaintenances.length > 0) {
+    return roomMaintenances.some((m) => {
+      const interval = normalizeMaintenanceInterval(m);
+      if (!interval) return false;
+      return interval.startYMD < effectiveEnd && interval.endYMD > startYMD;
+    });
+  }
+
+  return room.statut === "maintenance";
 }
 
 export interface TableResto {
@@ -56,14 +99,6 @@ export interface TableResto {
   emplacement?: string;
   statut: "libre" | "reservee" | "occupee";
   assignedReservationId?: string;
-}
-
-export interface ChambreMaintenance {
-  id: string;
-  chambreId: string;
-  dateDebut: string; // ISO
-  dateFin: string; // ISO
-  notes?: string;
 }
 
 export type StayStatus =
@@ -190,6 +225,8 @@ export interface StockProduit {
   prixUnitaire?: number; // Prix moyen d'achat
   dernierInventaire?: string; // ISO date du dernier inventaire
   pertesJustifiees?: { quantite: number; motif: string; date: string }[];
+  archivedAt?: string;
+  archivedBy?: string;
 }
 
 export interface MouvementStock {

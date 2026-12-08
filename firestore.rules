@@ -141,6 +141,10 @@ service cloud.firestore {
       allow write: if inTenant(tenantId)
         && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'resp_resto', 'chef_salle', 'comptoir', 'comptable', 'dircom', 'serveur']);
     }
+    match /tenants/{tenantId}/roomLocks/{lockId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'dircom', 'resp_hebergement', 'reception']);
+    }
     match /tenants/{tenantId}/clients/{docId} {
       allow read: if inTenant(tenantId)
         && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'economat', 'dircom', 'resp_resto', 'comptable']);

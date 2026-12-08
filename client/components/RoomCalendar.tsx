@@ -2,11 +2,12 @@ import { Box, Typography } from "@mui/material";
 import { addDays, addHours, eachDayOfInterval, endOfMonth, endOfWeek, format, isSameDay, isWithinInterval, setHours, startOfDay, startOfMonth, startOfWeek } from "date-fns";
 import { fr } from "date-fns/locale";
 import { Fragment } from "react";
-import type { Reservation, Chambre, ChambreMaintenance } from "@shared/api";
+import { isRoomInMaintenanceDuring, type Reservation, type Chambre, type ChambreMaintenance } from "@shared/api";
 import { toHotelYMD, addDaysToYMD } from "@shared/hotelDates";
 import { sortChambres } from "@/services/firestore/chambres";
 import {
   getReservationRoomInterval,
+  isRoomReservedAtHour,
   isRoomReservedDuring,
   reservationHasRoom,
 } from "@/services/firestore/reservations";
@@ -70,6 +71,8 @@ interface RoomCalendarProps {
   chambres?: Chambre[];
   maintenance?: ChambreMaintenance[];
   highlightedReservationId?: string | null;
+  checkInHour?: string;
+  checkOutHour?: string;
 }
 
 export function RoomCalendar({ 
@@ -83,6 +86,8 @@ export function RoomCalendar({
   chambres,
   maintenance,
   highlightedReservationId,
+  checkInHour = "14:00",
+  checkOutHour = "11:00",
 }: RoomCalendarProps) {
   const range = intervalFor(view, dateRef);
 
@@ -96,20 +101,14 @@ export function RoomCalendar({
   });
 
   function hasMaintenance(roomId: string, rangeStart: Date, rangeEnd: Date) {
+    const room = roomsData.find((c) => c.id === roomId);
     const rangeStartYMD = toHotelYMD(rangeStart);
     const rangeEndYMD = toHotelYMD(rangeEnd);
-    return (maintenance || []).some((m: any) => {
-      if (m.chambreId !== roomId) return false;
-      const startYMD = toHotelYMD(m.dateDebut || m.start);
-      let endYMD = toHotelYMD(m.dateFin || m.end);
-      if (!endYMD || endYMD <= startYMD) endYMD = addDaysToYMD(startYMD, 1);
-      return startYMD < rangeEndYMD && endYMD > rangeStartYMD;
-    });
+    return isRoomInMaintenanceDuring(room, maintenance, rangeStartYMD, rangeEndYMD);
   }
 
   function roomDerivedStatus(roomId: string) {
-    const room = roomsData.find(c => c.id === roomId)!;
-    if (room?.statut === "maintenance") return "maintenance" as const;
+    const room = roomsData.find((c) => c.id === roomId);
     if (hasMaintenance(roomId, range.start, range.end)) return "maintenance" as const;
     const hasOverlap = sortedReservations.some(r => isRoomReservedDuring(r, roomId, range.start, range.end));
     if (hasOverlap) {
@@ -191,7 +190,7 @@ export function RoomCalendar({
 
           {/* En-têtes de dates fixes (Sticky Top) */}
           {days.map((d) => {
-            const isToday = isSameDay(d, new Date());
+            const isToday = toHotelYMD(d) === toHotelYMD(new Date());
             const dayOfWeek = d.getDay();
             const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
             const dayLetter = format(d, 'EEEEE', { locale: fr }).toUpperCase();
@@ -288,7 +287,7 @@ export function RoomCalendar({
                     className={isHighlighted ? "pulse-stay-cell" : undefined}
                     sx={{ 
                       height: compact ? 20 : 32,
-                      bgcolor: r ? (r as any).type === 'maintenance' ? '#9E9E9E' : reservationColor(r as Reservation, d, c.id) : roomStatusColor(c.statut),
+                      bgcolor: r ? (r as any).type === 'maintenance' ? '#9E9E9E' : reservationColor(r as Reservation, d, c.id) : '#FFFFFF',
                       border: '1px solid',
                       borderColor: isHighlighted ? '#2563eb' : 'divider',
                       borderRadius: '3px',
@@ -359,7 +358,7 @@ export function RoomCalendar({
 
           {/* En-têtes de jours fixes */}
           {days.map((d) => {
-            const isToday = isSameDay(d, new Date());
+            const isToday = toHotelYMD(d) === toHotelYMD(new Date());
             return (
               <Box 
                 key={d.toISOString()} 
@@ -427,7 +426,7 @@ export function RoomCalendar({
                     className={isHighlighted ? "pulse-stay-cell" : undefined}
                     sx={{ 
                       height: compact ? 26 : 32,
-                      bgcolor: r ? (r as any).type === 'maintenance' ? '#9E9E9E' : reservationColor(r as Reservation, d, c.id) : roomStatusColor(c.statut),
+                      bgcolor: r ? (r as any).type === 'maintenance' ? '#9E9E9E' : reservationColor(r as Reservation, d, c.id) : '#FFFFFF',
                       border: '1px solid',
                       borderColor: isHighlighted ? '#2563eb' : 'divider',
                       borderRadius: '3px',
@@ -444,8 +443,10 @@ export function RoomCalendar({
     );
   }
 
-  // day view: 24 hours
+  // day view: 24 hours (E21)
   const start = startOfDay(dateRef);
+  const dayYMD = toHotelYMD(dateRef);
+  const nextDayYMD = addDaysToYMD(dayYMD, 1);
   const hours = Array.from({ length: 24 }).map((_, i) => setHours(start, i));
   
   return (
@@ -544,9 +545,12 @@ export function RoomCalendar({
               )}
             </Box>
             {hours.map((h, i) => {
-              const r = hasReservation(c.id, h, addHours(h, 1));
-              const isMaint = r && (r as any).type === 'maintenance';
-              const reservationObj = (r && !isMaint) ? (r as Reservation) : undefined;
+              const inMaint = isRoomInMaintenanceDuring(c, maintenance, dayYMD, nextDayYMD);
+              const reservationObj = inMaint
+                ? undefined
+                : sortedReservations.find((rr) =>
+                    isRoomReservedAtHour(rr, c.id, dayYMD, i, checkInHour, checkOutHour)
+                  );
               const isHighlighted = !!reservationObj && reservationObj.id === highlightedReservationId;
               return (
                 <Box 
@@ -560,7 +564,11 @@ export function RoomCalendar({
                   }}
                   sx={{ 
                     height: compact ? 24 : 32,
-                    bgcolor: r ? (r as any).type === 'maintenance' ? '#9E9E9E' : reservationColor(r as Reservation, h, c.id) : roomStatusColor(c.statut),
+                    bgcolor: inMaint
+                      ? '#9E9E9E'
+                      : reservationObj
+                        ? reservationColor(reservationObj, h, c.id)
+                        : '#FFFFFF',
                     border: '1px solid',
                     borderColor: isHighlighted ? '#2563eb' : 'divider',
                     borderRadius: '3px',

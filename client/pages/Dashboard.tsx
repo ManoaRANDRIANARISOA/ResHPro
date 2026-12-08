@@ -70,9 +70,9 @@ export default function Dashboard() {
   const { data: reservations } = useHebergementReservations();
   const { data: factures } = useFactures();
   const { data: stock } = useStockProduits();
-  const { tenantId, publicConfig } = useTenant();
+  const { tenantId, publicConfig, config } = useTenant();
   const { data: events } = useEvenements();
-  const { data: rawRooms } = useChambres();
+  const { data: rawRooms } = useChambres({ includeArchived: true });
   const { data: maintenance } = useRoomMaintenance();
 
   const sortedRooms = useMemo(() => sortChambres(rawRooms || []), [rawRooms]);
@@ -536,6 +536,8 @@ export default function Dashboard() {
                 reservations={reservations || []}
                 chambres={sortedRooms}
                 maintenance={maintenance || []}
+                checkInHour={config?.checkInHour}
+                checkOutHour={config?.checkOutHour}
                 compact={true}
               />
             </Box>
