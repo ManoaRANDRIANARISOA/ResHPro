@@ -25,6 +25,8 @@ import {
   useTables,
   useSaveTables,
   DEFAULT_TABLES,
+  createNewTable,
+  renameTablePreserveId,
   useEndOfService,
   useTodayRestoReservations,
   useCreateClient,
@@ -97,22 +99,21 @@ export default function RestoPlan() {
       if (existing) {
         newTables.push(existing);
       } else {
-        newTables.push({
-          id: `T${i + 1}`,
-          numero: `T${i + 1}`,
-          capacite: (i % 3 === 0 ? 6 : i % 2 === 0 ? 4 : 2),
-          statut: 'libre',
-        });
+        newTables.push(createNewTable(i, newTables));
       }
     }
     setCustomTables(newTables);
   }
 
   function handleSaveTableConfig() {
-    saveTablesMutation.mutate(customTables, {
+    const normalized = customTables.map((t) => ({
+      ...t,
+      numero: (t.numero || "").trim() || t.id,
+    }));
+    saveTablesMutation.mutate(normalized, {
       onSuccess: () => {
         setConfigOpen(false);
-      }
+      },
     });
   }
 
@@ -416,9 +417,7 @@ export default function RestoPlan() {
                       size="small"
                       value={t.numero}
                       onChange={(e) => {
-                        const next = [...customTables];
-                        next[idx] = { ...next[idx], numero: e.target.value, id: e.target.value };
-                        setCustomTables(next);
+                        setCustomTables((prev) => renameTablePreserveId(prev, idx, e.target.value));
                       }}
                       sx={{ flex: 1 }}
                     />

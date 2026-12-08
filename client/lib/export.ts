@@ -1,5 +1,8 @@
 import { Facture, Client, BulletinPaie, Employe, PlanningShift } from "@shared/api";
 import { TenantConfig, TenantPublicConfig } from "@shared/tenant";
+import { escapeHtml, formatCsvCell, sanitizeImageUrl } from "./exportSanitizers";
+
+export { escapeHtml, formatCsvCell, sanitizeImageUrl };
 
 // Utilitaires pour exporter des données en CSV et PDF
 
@@ -11,23 +14,15 @@ export function exportToCSV(data: any[], filename: string, headers?: string[]) {
 
   // Extraire les en-têtes si non fournis
   const csvHeaders = headers || Object.keys(data[0]);
-  
-  // Créer les lignes CSV
-  const rows = data.map(item => 
-    csvHeaders.map(header => {
-      const value = item[header];
-      // Échapper les guillemets et entourer de guillemets si nécessaire
-      if (value === null || value === undefined) return '';
-      const stringValue = String(value);
-      if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\n')) {
-        return `"${stringValue.replace(/"/g, '""')}"`;
-      }
-      return stringValue;
-    }).join(',')
+  const safeHeadersRow = csvHeaders.map((header) => formatCsvCell(header)).join(',');
+
+  // Créer les lignes CSV avec neutralisation anti-formule (M12)
+  const rows = data.map((item) =>
+    csvHeaders.map((header) => formatCsvCell(item?.[header])).join(',')
   );
 
   // Ajouter les en-têtes
-  const csv = [csvHeaders.join(','), ...rows].join('\n');
+  const csv = [safeHeadersRow, ...rows].join('\n');
 
   // Créer le blob et télécharger
   const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
@@ -47,13 +42,15 @@ export function exportToPDF(title: string, data: any[], filename: string, tenant
 
   // Créer un contenu HTML pour l'impression
   const headers = Object.keys(data[0]);
-  
+  const safeTitle = escapeHtml(title);
+  const safeTenantName = escapeHtml(tenantName);
+
   const htmlContent = `
     <!DOCTYPE html>
     <html>
     <head>
       <meta charset="utf-8">
-      <title>${title}</title>
+      <title>${safeTitle}</title>
       <style>
         body {
           font-family: 'Inter', Arial, sans-serif;
@@ -96,30 +93,30 @@ export function exportToPDF(title: string, data: any[], filename: string, tenant
       </style>
     </head>
     <body>
-      <h1>${title}</h1>
-      <p style="font-size: 12px; color: #64748b;">Date d'export: ${new Date().toLocaleDateString('fr-FR', { 
-        year: 'numeric', 
-        month: 'long', 
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit'
-      })}</p>
+      <h1>${safeTitle}</h1>
+      <p style="font-size: 12px; color: #64748b;">Date d'export: ${new Date().toLocaleDateString('fr-FR', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  })}</p>
       <table>
         <thead>
           <tr>
-            ${headers.map(h => `<th>${h}</th>`).join('')}
+            ${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}
           </tr>
         </thead>
         <tbody>
           ${data.map(item => `
             <tr>
-              ${headers.map(h => `<td>${item[h] !== undefined && item[h] !== null ? item[h] : ''}</td>`).join('')}
+              ${headers.map(h => `<td>${escapeHtml(item[h])}</td>`).join('')}
             </tr>
           `).join('')}
         </tbody>
       </table>
       <div class="footer">
-        <p>${tenantName} — Système de Gestion Intégré</p>
+        <p>${safeTenantName} — Système de Gestion Intégré</p>
       </div>
     </body>
     </html>
@@ -145,29 +142,30 @@ export function printFacturePro(
   clientData?: Partial<Client> | null,
   asProformaOverride?: boolean
 ) {
-  // Récupération des informations dynamiques de l'établissement
+  // Récupération des informations dynamiques de l'établissement (sanitisées pour HTML/URL)
   const etablissementNom = tenantConfig?.nom || "Établissement";
-  const logoUrl = tenantConfig?.logoUrl || "";
-  const nif = tenantConfig?.nif?.trim() ? tenantConfig.nif : "À fournir par le client";
-  const stat = tenantConfig?.stat?.trim() ? tenantConfig.stat : "À fournir par le client";
-  const rcs = tenantConfig?.rcs || "";
-  const etablissementAdresse = tenantConfig?.adresse || "";
-  const etablissementTel = tenantConfig?.telephone || "";
-  const etablissementEmail = tenantConfig?.email || "";
-  const rib = tenantConfig?.rib || "";
-  const nomCompte = (tenantConfig as any)?.nomCompte || "";
-  const mvola = tenantConfig?.mvola || "";
-  const nomCompteMvola = (tenantConfig as any)?.nomCompteMvola || "";
+  const safeEtablissementNom = escapeHtml(etablissementNom);
+  const logoUrl = sanitizeImageUrl(tenantConfig?.logoUrl);
+  const nif = escapeHtml(tenantConfig?.nif?.trim() ? tenantConfig.nif : "À fournir par le client");
+  const stat = escapeHtml(tenantConfig?.stat?.trim() ? tenantConfig.stat : "À fournir par le client");
+  const rcs = escapeHtml(tenantConfig?.rcs || "");
+  const etablissementAdresse = escapeHtml(tenantConfig?.adresse || "");
+  const etablissementTel = escapeHtml(tenantConfig?.telephone || "");
+  const etablissementEmail = escapeHtml(tenantConfig?.email || "");
+  const rib = escapeHtml(tenantConfig?.rib || "");
+  const nomCompte = escapeHtml((tenantConfig as any)?.nomCompte || "");
+  const mvola = escapeHtml(tenantConfig?.mvola || "");
+  const nomCompteMvola = escapeHtml((tenantConfig as any)?.nomCompteMvola || "");
   const ordreReglement = (tenantConfig as any)?.ordreReglement || "mvola_first";
-  const conditionsReglementNotes = (tenantConfig as any)?.conditionsReglementNotes || "";
-  const cachetSignatureUrl = tenantConfig?.cachetSignatureUrl || "";
+  const conditionsReglementNotes = escapeHtml((tenantConfig as any)?.conditionsReglementNotes || "");
+  const cachetSignatureUrl = sanitizeImageUrl(tenantConfig?.cachetSignatureUrl);
 
-  // Informations Client & Agence
-  const clientNom = facture.clientNom || clientData?.nom || "Client";
-  const clientTel = facture.clientTelephone || clientData?.telephone || "";
-  const clientEmail = facture.clientEmail || clientData?.email || "";
-  const clientAdresse = facture.clientAdresse || clientData?.adresse || "";
-  const agenceVoyage = facture.agenceVoyage || clientData?.agenceVoyage || "";
+  // Informations Client & Agence (échappées HTML)
+  const clientNom = escapeHtml(facture.clientNom || clientData?.nom || "Client");
+  const clientTel = escapeHtml(facture.clientTelephone || clientData?.telephone || "");
+  const clientEmail = escapeHtml(facture.clientEmail || clientData?.email || "");
+  const clientAdresse = escapeHtml(facture.clientAdresse || clientData?.adresse || "");
+  const agenceVoyage = escapeHtml(facture.agenceVoyage || clientData?.agenceVoyage || "");
 
   // Dates & Numéro
   const dateEmission = new Date(facture.date).toLocaleDateString('fr-FR', {
@@ -190,9 +188,11 @@ export function printFacturePro(
     virement: "Virement Bancaire",
     cheque: "Chèque Bancaire",
   };
-  const modePaiementLabel = facture.modePaiement
-    ? (paymentLabels[facture.modePaiement] || facture.modePaiement)
-    : "Non spécifié";
+  const modePaiementLabel = escapeHtml(
+    facture.modePaiement
+      ? (paymentLabels[facture.modePaiement] || facture.modePaiement)
+      : "Non spécifié"
+  );
 
   // Calculs : Sous-total brut, remise, net à payer
   const lignes = facture.lignes || [];
@@ -214,9 +214,10 @@ export function printFacturePro(
   const docTitle = docType === "devis"
     ? "DEVIS"
     : docType === "proforma"
-    ? "FACTURE PROFORMA"
-    : "FACTURE";
-  const docNumero = asProformaOverride ? (facture.numeroProformaInitiale || facture.numero) : facture.numero;
+      ? "FACTURE PROFORMA"
+      : "FACTURE";
+  const docNumero = escapeHtml(asProformaOverride ? (facture.numeroProformaInitiale || facture.numero) : facture.numero);
+  const safeFactureNumero = escapeHtml(facture.numero);
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -224,7 +225,7 @@ export function printFacturePro(
     <head>
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>${docTitle} ${facture.numero} - ${etablissementNom}</title>
+      <title>${docTitle} ${safeFactureNumero} - ${safeEtablissementNom}</title>
       <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
 
@@ -589,12 +590,12 @@ export function printFacturePro(
         <!-- HEADER -->
         <div class="invoice-header">
           <div class="brand-section">
-            ${logoUrl 
-              ? `<img src="${logoUrl}" alt="${etablissementNom}" class="brand-logo" onerror="this.style.display='none'" />` 
-              : `<div class="brand-fallback-logo">${etablissementNom.charAt(0)}</div>`
-            }
+            ${logoUrl
+      ? `<img src="${logoUrl}" alt="${safeEtablissementNom}" class="brand-logo" onerror="this.style.display='none'" />`
+      : `<div class="brand-fallback-logo">${escapeHtml(etablissementNom.charAt(0))}</div>`
+    }
             <div class="brand-details">
-              <h1>${etablissementNom}</h1>
+              <h1>${safeEtablissementNom}</h1>
               ${etablissementAdresse ? `<p>📍 ${etablissementAdresse}</p>` : ''}
               ${etablissementTel || etablissementEmail ? `<p>📞 ${etablissementTel} ${etablissementEmail ? `· ✉️ ${etablissementEmail}` : ''}</p>` : ''}
               <div class="fiscal-tags">
@@ -609,7 +610,7 @@ export function printFacturePro(
             <div class="invoice-number">${docNumero}</div>
             ${!asProformaOverride && facture.numeroProformaInitiale && docType === 'facture' ? `
               <div style="font-size: 11px; color: #4338ca; font-weight: 700; margin-top: 2px;">
-                Réf. Devis d'origine : ${facture.numeroProformaInitiale}
+                Réf. Devis d'origine : ${escapeHtml(facture.numeroProformaInitiale)}
               </div>
             ` : ''}
             <div>
@@ -653,11 +654,11 @@ export function printFacturePro(
               <span>📅</span>
             </div>
             <div class="info-card-content">
-              <p>Échéance : <strong>${dateEcheance}</strong></p>
-              <p>Prestation : <strong>${facture.source}</strong></p>
+              <p>Échéance : <strong>${escapeHtml(dateEcheance)}</strong></p>
+              <p>Prestation : <strong>${escapeHtml(facture.source)}</strong></p>
               <p>Mode de règlement : <strong>${modePaiementLabel}</strong></p>
-              ${isPayee && datePaiement ? `<p style="color: #166534; font-weight: 600;">✓ Réglé le : ${datePaiement}</p>` : ''}
-              ${facture.notes ? `<p style="font-size: 11px; color: #64748b; margin-top: 4px;">Note : ${facture.notes}</p>` : ''}
+              ${isPayee && datePaiement ? `<p style="color: #166534; font-weight: 600;">✓ Réglé le : ${escapeHtml(datePaiement)}</p>` : ''}
+              ${facture.notes ? `<p style="font-size: 11px; color: #64748b; margin-top: 4px;">Note : ${escapeHtml(facture.notes)}</p>` : ''}
             </div>
           </div>
         </div>
@@ -677,13 +678,13 @@ export function printFacturePro(
               ${lignes.map(l => `
                 <tr>
                   <td>
-                    <div class="item-desc">${l.description}</div>
-                    ${l.stayPeriodText ? `<div style="color: #4f46e5; font-size: 11px; font-weight: 600; margin-top: 2px;">📅 Séjour : ${l.stayPeriodText}</div>` : ''}
-                    ${l.noteSpeciale ? `<div class="item-note">Note : ${l.noteSpeciale}</div>` : ''}
+                    <div class="item-desc">${escapeHtml(l.description)}</div>
+                    ${l.stayPeriodText ? `<div style="color: #4f46e5; font-size: 11px; font-weight: 600; margin-top: 2px;">📅 Séjour : ${escapeHtml(l.stayPeriodText)}</div>` : ''}
+                    ${l.noteSpeciale ? `<div class="item-note">Note : ${escapeHtml(l.noteSpeciale)}</div>` : ''}
                   </td>
-                  <td style="text-align: center; font-weight: 600;">${l.qte}</td>
-                  <td style="text-align: right;">${l.pu.toLocaleString('fr-FR')} Ar</td>
-                  <td style="text-align: right; font-weight: 700;">${(l.qte * l.pu).toLocaleString('fr-FR')} Ar</td>
+                  <td style="text-align: center; font-weight: 600;">${Number(l.qte) || 0}</td>
+                  <td style="text-align: right;">${(Number(l.pu) || 0).toLocaleString('fr-FR')} Ar</td>
+                  <td style="text-align: right; font-weight: 700;">${((Number(l.qte) || 0) * (Number(l.pu) || 0)).toLocaleString('fr-FR')} Ar</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -705,9 +706,9 @@ export function printFacturePro(
             `}
             ${conditionsReglementNotes ? `<p style="font-size: 11px; margin-top: 3px;">• Remarque : ${conditionsReglementNotes}</p>` : ''}
             <p style="font-size: 11px; color: #64748b; margin-top: 4px;">
-              ${isPayee 
-                ? 'Cette facture est acquittée et fait office de reçu officiel.' 
-                : 'Merci d\'indiquer la référence de facture lors de votre virement ou transfert.'}
+              ${isPayee
+      ? 'Cette facture est acquittée et fait office de reçu officiel.'
+      : 'Merci d\'indiquer la référence de facture lors de votre virement ou transfert.'}
             </p>
           </div>
 
@@ -724,7 +725,7 @@ export function printFacturePro(
             ` : ''}
             ${accompte > 0 ? `
               <div class="total-row">
-                <span>Acompte (${paymentLabels[methodePaiementAccompte] || methodePaiementAccompte}) :</span>
+                <span>Acompte (${escapeHtml(paymentLabels[methodePaiementAccompte] || methodePaiementAccompte)}) :</span>
                 <span>- ${accompte.toLocaleString('fr-FR')} Ar</span>
               </div>
             ` : ''}
@@ -738,7 +739,7 @@ export function printFacturePro(
         <!-- FOOTER & LEGAL -->
         <div class="footer-section">
           <div class="legal-notice">
-            <p><strong>${etablissementNom}</strong> — Système de gestion hôtelière & restauration ResHPro</p>
+            <p><strong>${safeEtablissementNom}</strong> — Système de gestion hôtelière & restauration ResHPro</p>
             <p>Identifiants fiscaux : NIF : ${nif} | STAT : ${stat} ${rcs ? `| RCS : ${rcs}` : ''}</p>
             <p style="font-size: 10px; color: #94a3b8;">TVA non applicable — Régime de l'Impôt Synthétique selon le code général des impôts en vigueur.</p>
           </div>
@@ -749,7 +750,7 @@ export function printFacturePro(
                 <img src="${cachetSignatureUrl}" alt="Signature" style="max-height: 50px; max-width: 100%; object-fit: contain;" />
               </div>
             ` : `
-              <span style="font-size: 8px; margin-top: 2px;">${etablissementNom}</span>
+              <span style="font-size: 8px; margin-top: 2px;">${safeEtablissementNom}</span>
             `}
           </div>
         </div>
@@ -778,25 +779,26 @@ export function printBulletinPaiePro(
   employe?: Partial<Employe> | null
 ) {
   const etablissementNom = tenantConfig?.nom || "Établissement";
-  const logoUrl = tenantConfig?.logoUrl || "";
-  const nif = tenantConfig?.nif?.trim() ? tenantConfig.nif : "À fournir par le client";
-  const stat = tenantConfig?.stat?.trim() ? tenantConfig.stat : "À fournir par le client";
-  const rcs = tenantConfig?.rcs || "";
-  const etablissementAdresse = tenantConfig?.adresse || "";
-  const etablissementTel = tenantConfig?.telephone || "";
-  const etablissementEmail = tenantConfig?.email || "";
-  const cachetSignatureUrl = tenantConfig?.cachetSignatureUrl || "";
+  const safeEtablissementNom = escapeHtml(etablissementNom);
+  const logoUrl = sanitizeImageUrl(tenantConfig?.logoUrl);
+  const nif = escapeHtml(tenantConfig?.nif?.trim() ? tenantConfig.nif : "À fournir par le client");
+  const stat = escapeHtml(tenantConfig?.stat?.trim() ? tenantConfig.stat : "À fournir par le client");
+  const rcs = escapeHtml(tenantConfig?.rcs || "");
+  const etablissementAdresse = escapeHtml(tenantConfig?.adresse || "");
+  const etablissementTel = escapeHtml(tenantConfig?.telephone || "");
+  const etablissementEmail = escapeHtml(tenantConfig?.email || "");
+  const cachetSignatureUrl = sanitizeImageUrl(tenantConfig?.cachetSignatureUrl);
 
-  // Informations Employé
-  const employeNom = bulletin.employeNom || (employe ? `${employe.nom} ${employe.prenom}` : "Salarié");
-  const matricule = bulletin.employeMatricule || employe?.matricule || "—";
-  const poste = bulletin.poste || employe?.poste || "Employé";
-  const departement = bulletin.departement || employe?.departement || "Général";
-  const typeContrat = employe?.typeContrat || "CDI";
-  const dateEmbauche = employe?.dateEmbauche || "—";
-  const cin = employe?.cin || "—";
-  const cnapsNumber = employe?.cnapsNumber || (employe?.assujettiCnaps ? "En cours" : "Non assujetti");
-  const ostieNumber = employe?.ostieNumber || (employe?.assujettiOstie ? "En cours" : "Non assujetti");
+  // Informations Employé (échappées HTML)
+  const employeNom = escapeHtml(bulletin.employeNom || (employe ? `${employe.nom} ${employe.prenom}` : "Salarié"));
+  const matricule = escapeHtml(bulletin.employeMatricule || employe?.matricule || "—");
+  const poste = escapeHtml(bulletin.poste || employe?.poste || "Employé");
+  const departement = escapeHtml(bulletin.departement || employe?.departement || "Général");
+  const typeContrat = escapeHtml(employe?.typeContrat || "CDI");
+  const dateEmbauche = escapeHtml(employe?.dateEmbauche || "—");
+  const cin = escapeHtml(employe?.cin || "—");
+  const cnapsNumber = escapeHtml(employe?.cnapsNumber || (employe?.assujettiCnaps ? "En cours" : "Non assujetti"));
+  const ostieNumber = escapeHtml(employe?.ostieNumber || (employe?.assujettiOstie ? "En cours" : "Non assujetti"));
   const telephone = employe?.telephone || "";
 
   // Période & Dates
@@ -806,12 +808,12 @@ export function printBulletinPaiePro(
     "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"
   ];
   const monthLabel = monthNames[parseInt(month, 10) - 1] || month;
-  const periodeLabel = `${monthLabel} ${year}`;
-  const dateEmission = new Date(bulletin.dateEmission).toLocaleDateString('fr-FR', {
+  const periodeLabel = escapeHtml(`${monthLabel} ${year}`);
+  const dateEmission = escapeHtml(new Date(bulletin.dateEmission).toLocaleDateString('fr-FR', {
     day: '2-digit',
     month: 'long',
     year: 'numeric',
-  });
+  }));
 
   // Mode de paiement
   const paymentLabels: Record<string, string> = {
@@ -820,7 +822,8 @@ export function printBulletinPaiePro(
     virement: "Virement Bancaire",
     cheque: "Chèque Bancaire",
   };
-  const modePaiementLabel = paymentLabels[bulletin.modePaiement] || bulletin.modePaiement;
+  const modePaiementLabel = escapeHtml(paymentLabels[bulletin.modePaiement] || bulletin.modePaiement);
+  const safeBulletinNumero = escapeHtml(bulletin.numero);
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -828,7 +831,7 @@ export function printBulletinPaiePro(
     <head>
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Bulletin de Paie - ${bulletin.numero} - ${employeNom}</title>
+      <title>Bulletin de Paie - ${safeBulletinNumero} - ${employeNom}</title>
       <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
 
@@ -1135,12 +1138,12 @@ export function printBulletinPaiePro(
         <!-- HEADER -->
         <div class="header">
           <div class="brand">
-            ${logoUrl 
-              ? `<img src="${logoUrl}" alt="${etablissementNom}" class="brand-logo" onerror="this.style.display='none'" />` 
-              : `<div class="brand-fallback-logo">${etablissementNom.charAt(0)}</div>`
-            }
+            ${logoUrl
+      ? `<img src="${logoUrl}" alt="${safeEtablissementNom}" class="brand-logo" onerror="this.style.display='none'" />`
+      : `<div class="brand-fallback-logo">${escapeHtml(etablissementNom.charAt(0))}</div>`
+    }
             <div class="brand-info">
-              <h1>${etablissementNom}</h1>
+              <h1>${safeEtablissementNom}</h1>
               ${etablissementAdresse ? `<p>📍 ${etablissementAdresse}</p>` : ''}
               ${etablissementTel || etablissementEmail ? `<p>📞 ${etablissementTel} ${etablissementEmail ? `· ✉️ ${etablissementEmail}` : ''}</p>` : ''}
               <div class="fiscal-tags">
@@ -1152,7 +1155,7 @@ export function printBulletinPaiePro(
           </div>
           <div class="title-meta">
             <div class="payslip-title">BULLETIN DE PAIE</div>
-            <div style="font-size: 11px; color: #64748b; font-weight: 600;">Réf: ${bulletin.numero}</div>
+            <div style="font-size: 11px; color: #64748b; font-weight: 600;">Réf: ${safeBulletinNumero}</div>
             <div class="period-badge">Période : ${periodeLabel}</div>
             <div style="font-size: 10px; color: #64748b; margin-top: 4px;">Émis le : ${dateEmission}</div>
           </div>
@@ -1228,7 +1231,7 @@ export function printBulletinPaiePro(
               </tr>
               ${bulletin.primes.map(p => `
                 <tr>
-                  <td>${p.nom}</td>
+                  <td>${escapeHtml(p.nom)}</td>
                   <td class="text-center">Forfait</td>
                   <td class="text-center">—</td>
                   <td class="text-right">${p.montant.toLocaleString('fr-FR')}</td>
@@ -1250,7 +1253,7 @@ export function printBulletinPaiePro(
             </tr>
             ${(bulletin.cotisationsSalariales || []).map(c => `
               <tr>
-                <td>${c.nom}</td>
+                <td>${escapeHtml(c.nom)}</td>
                 <td class="text-center">${c.base.toLocaleString('fr-FR')}</td>
                 <td class="text-center">${c.taux}%</td>
                 <td class="text-right">—</td>
@@ -1299,7 +1302,7 @@ export function printBulletinPaiePro(
             ${bulletin.avancesDeduites > 0 ? `<div class="recap-row"><span>Acomptes déduits :</span> <strong>- ${bulletin.avancesDeduites.toLocaleString('fr-FR')} Ar</strong></div>` : ''}
             <div class="recap-row" style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; font-size: 11px;">
               <span>Règlement : <strong>${modePaiementLabel}</strong></span>
-              ${bulletin.detailsPaiement ? `<span>${bulletin.detailsPaiement}</span>` : ''}
+              ${bulletin.detailsPaiement ? `<span>${escapeHtml(bulletin.detailsPaiement)}</span>` : ''}
             </div>
           </div>
 
@@ -1321,7 +1324,7 @@ export function printBulletinPaiePro(
             ${cachetSignatureUrl ? `
               <img src="${cachetSignatureUrl}" alt="Cachet" style="max-height: 45px; margin-top: 5px; object-fit: contain;" />
             ` : `
-              <div style="font-size: 9px; color: #94a3b8; margin-top: 30px;">Cachet officiel ${etablissementNom}</div>
+              <div style="font-size: 9px; color: #94a3b8; margin-top: 30px;">Cachet officiel ${safeEtablissementNom}</div>
             `}
           </div>
         </div>
@@ -1358,13 +1361,13 @@ export function printLivreDePaie(
   bulletins: BulletinPaie[],
   tenantConfig?: Partial<TenantConfig & TenantPublicConfig> | null
 ) {
-  const etablissementNom = tenantConfig?.nom || "Établissement";
+  const safeEtablissementNom = escapeHtml(tenantConfig?.nom || "Établissement");
   const [year, month] = mois.split("-");
   const monthNames = [
     "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
     "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"
   ];
-  const periodeLabel = `${monthNames[parseInt(month, 10) - 1] || month} ${year}`;
+  const periodeLabel = escapeHtml(`${monthNames[parseInt(month, 10) - 1] || month} ${year}`);
 
   const totalBrut = bulletins.reduce((acc, b) => acc + (b.salaireBrut || 0), 0);
   const totalCotisations = bulletins.reduce((acc, b) => acc + (b.totalCotisationsSalariales || 0), 0);
@@ -1377,7 +1380,7 @@ export function printLivreDePaie(
     <html lang="fr">
     <head>
       <meta charset="UTF-8">
-      <title>Livre de Paie - ${periodeLabel} - ${etablissementNom}</title>
+      <title>Livre de Paie - ${periodeLabel} - ${safeEtablissementNom}</title>
       <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
         @page { size: A4 landscape; margin: 8mm; }
@@ -1396,7 +1399,7 @@ export function printLivreDePaie(
     <body>
       <div class="header">
         <div>
-          <h1>${etablissementNom} — Livre de Paie Mensuel</h1>
+          <h1>${safeEtablissementNom} — Livre de Paie Mensuel</h1>
           <p style="margin: 0; color: #64748b;">Période : <strong>${periodeLabel}</strong> · Nombre de salariés : <strong>${bulletins.length}</strong></p>
         </div>
         <div style="text-align: right;">
@@ -1426,9 +1429,9 @@ export function printLivreDePaie(
         <tbody>
           ${bulletins.map(b => `
             <tr>
-              <td><strong>${b.numero}</strong></td>
-              <td>${b.employeNom}</td>
-              <td>${b.poste}</td>
+              <td><strong>${escapeHtml(b.numero)}</strong></td>
+              <td>${escapeHtml(b.employeNom)}</td>
+              <td>${escapeHtml(b.poste)}</td>
               <td class="text-right">${b.salaireBase.toLocaleString('fr-FR')}</td>
               <td class="text-right">${(b.montantHeuresSup || 0).toLocaleString('fr-FR')}</td>
               <td class="text-right">${(b.totalPrimes || 0).toLocaleString('fr-FR')}</td>
@@ -1437,7 +1440,7 @@ export function printLivreDePaie(
               <td class="text-right">${b.irsa.toLocaleString('fr-FR')}</td>
               <td class="text-right">${b.avancesDeduites.toLocaleString('fr-FR')}</td>
               <td class="text-right"><strong style="color: #0369a1;">${b.salaireNet.toLocaleString('fr-FR')} Ar</strong></td>
-              <td style="text-align: center; text-transform: uppercase; font-size: 9px;">${b.modePaiement}</td>
+              <td style="text-align: center; text-transform: uppercase; font-size: 9px;">${escapeHtml(b.modePaiement)}</td>
               <td style="text-align: center;">
                 <span class="badge" style="background: ${b.statut === 'paye' ? '#dcfce7; color: #166534;' : '#fef3c7; color: #92400e;'}">
                   ${b.statut === 'paye' ? 'Payé' : 'Brouillon'}
@@ -1487,7 +1490,8 @@ export function printPlanningHebdo(
   employes: Employe[],
   tenantConfig?: Partial<TenantConfig & TenantPublicConfig> | null
 ) {
-  const etablissementNom = tenantConfig?.nom || "Établissement";
+  const safeEtablissementNom = escapeHtml(tenantConfig?.nom || "Établissement");
+  const safeDateDebut = escapeHtml(dateDebut);
   const [year, month, day] = dateDebut.split('-').map(Number);
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(year, month - 1, day + i);
@@ -1497,8 +1501,8 @@ export function printPlanningHebdo(
     const dateStr = `${yStr}-${mStr}-${dStr}`;
     return {
       dateStr,
-      dayName: d.toLocaleDateString('fr-FR', { weekday: 'short' }).toUpperCase(),
-      dayNum: d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }),
+      dayName: escapeHtml(d.toLocaleDateString('fr-FR', { weekday: 'short' }).toUpperCase()),
+      dayNum: escapeHtml(d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })),
     };
   });
 
@@ -1507,7 +1511,7 @@ export function printPlanningHebdo(
     <html lang="fr">
     <head>
       <meta charset="UTF-8">
-      <title>Planning Équipe - Semaine du ${dateDebut} - ${etablissementNom}</title>
+      <title>Planning Équipe - Semaine du ${safeDateDebut} - ${safeEtablissementNom}</title>
       <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
         @page { size: A4 landscape; margin: 8mm; }
@@ -1525,7 +1529,7 @@ export function printPlanningHebdo(
     <body>
       <div class="header">
         <div>
-          <h1 style="margin: 0; font-size: 18px;">${etablissementNom} — Planning Hebdomadaire</h1>
+          <h1 style="margin: 0; font-size: 18px;">${safeEtablissementNom} — Planning Hebdomadaire</h1>
           <p style="margin: 2px 0 0 0; color: #64748b;">Semaine du <strong>${days[0].dayNum} au ${days[6].dayNum}</strong></p>
         </div>
         <div style="text-align: right; color: #64748b; font-size: 11px;">
@@ -1545,22 +1549,22 @@ export function printPlanningHebdo(
           ${employes.filter(e => e.statut === 'actif').map(emp => `
             <tr>
               <td>
-                <strong style="color: #0f172a;">${emp.nom} ${emp.prenom}</strong><br/>
-                <span style="font-size: 10px; color: #64748b;">${emp.poste}</span>
+                <strong style="color: #0f172a;">${escapeHtml(emp.nom)} ${escapeHtml(emp.prenom)}</strong><br/>
+                <span style="font-size: 10px; color: #64748b;">${escapeHtml(emp.poste)}</span>
               </td>
               ${days.map(d => {
-                const s = shifts.find(sh => sh.employeId === emp.id && sh.date === d.dateStr);
-                if (!s) return '<td><div class="repos-chip">—</div></td>';
-                if (s.type === 'repos') return '<td><div class="repos-chip">REPOS</div></td>';
-                if (s.type === 'conge_paye') return '<td><div class="repos-chip" style="background: #fef3c7; color: #92400e;">CONGÉ</div></td>';
-                return `
+    const s = shifts.find(sh => sh.employeId === emp.id && sh.date === d.dateStr);
+    if (!s) return '<td><div class="repos-chip">—</div></td>';
+    if (s.type === 'repos') return '<td><div class="repos-chip">REPOS</div></td>';
+    if (s.type === 'conge_paye') return '<td><div class="repos-chip" style="background: #fef3c7; color: #92400e;">CONGÉ</div></td>';
+    return `
                   <td>
-                    <div class="shift-chip">${s.heureDebut} - ${s.heureFin}</div>
-                    ${s.posteAffecte ? `<div style="font-weight: 600; font-size: 10px; color: #1e293b;">${s.posteAffecte}</div>` : ''}
-                    ${s.tache ? `<div class="task-text">${s.tache}</div>` : ''}
+                    <div class="shift-chip">${escapeHtml(s.heureDebut)} - ${escapeHtml(s.heureFin)}</div>
+                    ${s.posteAffecte ? `<div style="font-weight: 600; font-size: 10px; color: #1e293b;">${escapeHtml(s.posteAffecte)}</div>` : ''}
+                    ${s.tache ? `<div class="task-text">${escapeHtml(s.tache)}</div>` : ''}
                   </td>
                 `;
-              }).join('')}
+  }).join('')}
             </tr>
           `).join('')}
         </tbody>
@@ -1583,4 +1587,4 @@ export function printPlanningHebdo(
     }, 250);
   }
 }
-
+

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Box,
   Paper,
@@ -7,23 +7,18 @@ import {
   Stack,
   Button,
   Chip,
-  MenuItem,
-  Select,
-  FormControl,
-  InputLabel,
   Card,
-  CardContent,
+  TextField,
 } from "@mui/material";
 import {
-  TrendingUp,
-  AccountBalanceWallet,
-  People,
-  Assessment,
   Hotel,
   Restaurant,
   Event as EventIcon,
   Download,
-  CalendarToday,
+  TrendingUp,
+  AccountBalanceWallet,
+  People,
+  Assessment,
 } from "@mui/icons-material";
 import {
   ResponsiveContainer,
@@ -48,12 +43,16 @@ import {
   useStockProduits,
 } from "@/services/api";
 import { useTenant } from "@/contexts/TenantContext";
-import { Facture, isProformaDocument } from "@shared/api";
+import { Facture } from "@shared/api";
+import { toHotelYMD, parseHotelYMDToNoon } from "@shared/hotelDates";
+import {
+  calculateFinancialSummaryForPeriod,
+  calculateRoomOccupancyForPeriod,
+  getMonthPeriodBoundsYMD,
+} from "@shared/domain/financialReports";
 import { exportToCSV } from "@/lib/export";
 import {
   eachDayOfInterval,
-  startOfMonth,
-  endOfMonth,
   subDays,
   format,
 } from "date-fns";
@@ -89,32 +88,39 @@ function CustomTooltip({ active, payload, label }: TooltipProps<number, string>)
 }
 
 export default function RapportsFinanciers() {
-  const { data: factures, isLoading: loadingFactures } = useFactures();
+  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+    toHotelYMD(new Date()).slice(0, 7)
+  );
+  const { startYMD, endExclusiveYMD, daysInPeriod } = useMemo(
+    () => getMonthPeriodBoundsYMD(selectedMonth),
+    [selectedMonth]
+  );
+  const selectedMonthLabel = useMemo(
+    () => format(parseHotelYMDToNoon(startYMD), "MMMM yyyy", { locale: fr }),
+    [startYMD]
+  );
+
+  const { data: factures } = useFactures();
   const { data: hebergementAll } = useHebergementReservations();
   const { data: chambresData } = useChambres();
   const { data: restoResas } = useRestoReservations();
-  const { data: bulletinsRH = [] } = useBulletinsPaie();
-  const { data: avancesRH = [] } = useAvancesSalaire();
+  const { data: bulletinsRH = [] } = useBulletinsPaie(selectedMonth);
+  const { data: avancesRH = [] } = useAvancesSalaire(selectedMonth);
   const { data: stockProduits = [] } = useStockProduits();
   const { config } = useTenant();
 
   const isRHActive = Boolean(config?.modules?.rhPlanningPaie);
 
-  const [period, setPeriod] = useState<"current_month" | "last_30_days">("current_month");
-
-  // Données Restaurant sur 7 jours
+  // Données Restaurant sur 7 jours (calendrier civil UTC+3)
   const restoResa = useMemo(() => {
     const now = new Date();
     const days = eachDayOfInterval({ start: subDays(now, 6), end: now });
     return days.map((d) => {
-      const dayStart = new Date(d);
-      dayStart.setHours(0, 0, 0, 0);
+      const targetYMD = toHotelYMD(d);
       const count = (restoResas || []).filter((r: any) => {
         const dateStr = r.dateDebut || r.date || "";
-        if (!dateStr) return false;
-        const rd = new Date(dateStr);
-        rd.setHours(0, 0, 0, 0);
-        return r.statut !== "annulee" && rd.getTime() === dayStart.getTime();
+        if (!dateStr || r.statut === "annulee") return false;
+        return toHotelYMD(dateStr) === targetYMD;
       }).length;
       return {
         name: format(d, "dd MMM", { locale: fr }),
@@ -123,148 +129,97 @@ export default function RapportsFinanciers() {
     });
   }, [restoResas]);
 
-  // Taux d'occupation des chambres
-  const occData = useMemo(() => {
-    const now = new Date();
-    const mStart = startOfMonth(now);
-    const mEnd = endOfMonth(now);
-    const totalDays = eachDayOfInterval({ start: mStart, end: mEnd }).length;
-    const allRooms = chambresData || [];
-    const counts: Record<string, number> = Object.fromEntries(
-      allRooms.map((ch) => [ch.id, 0])
-    );
-    (hebergementAll || [])
-      .filter((r) => r.statut !== "annulee" && r.statut !== "no_show")
-      .forEach((r) => {
-        const roomIds =
-          r.chambreIds && r.chambreIds.length > 0
-            ? r.chambreIds
-            : r.chambreId
-            ? [r.chambreId]
-            : [];
-        if (roomIds.length === 0) return;
-        const s = new Date(r.dateDebut);
-        const e = new Date(r.dateFin ?? r.dateDebut);
-        const start = s < mStart ? mStart : s;
-        const end = e > mEnd ? mEnd : e;
-        if (end <= start) return;
-        const days = eachDayOfInterval({ start, end });
-        roomIds.forEach((rid) => {
-          if (rid in counts) {
-            counts[rid] = (counts[rid] || 0) + days.length;
-          }
-        });
-      });
-    return allRooms.map((ch) => ({
-      name: `${ch.numero}`,
-      taux: totalDays ? Math.round(((counts[ch.id] || 0) / totalDays) * 100) : 0,
-    }));
-  }, [hebergementAll, chambresData]);
+  // Taux d'occupation exact par chambre sur la période sélectionnée
+  const occupancySummary = useMemo(
+    () =>
+      calculateRoomOccupancyForPeriod(
+        hebergementAll,
+        chambresData,
+        startYMD,
+        endExclusiveYMD
+      ),
+    [hebergementAll, chambresData, startYMD, endExclusiveYMD]
+  );
+  const occData = occupancySummary.perRoom;
 
-  // Chiffre d'Affaires Encaissé par Activité
+  // Synthèse financière et RH strictement alignée sur selectedMonth
+  const cashflowSummary = useMemo(
+    () =>
+      calculateFinancialSummaryForPeriod({
+        factures,
+        bulletins: bulletinsRH,
+        avances: avancesRH,
+        stockProduits,
+        selectedMonth,
+        isRHActive,
+      }),
+    [factures, bulletinsRH, avancesRH, stockProduits, selectedMonth, isRHActive]
+  );
+
+  // Chiffre d'Affaires Encaissé par Activité sur la période sélectionnée
   const ca = useMemo(() => {
-    const sum = (src: Facture["source"]) =>
-      (factures || [])
-        .filter((f) => f.source === src && f.statut === "payee" && !isProformaDocument(f))
-        .reduce((s, f) => s + f.totalTTC, 0);
     return [
-      { name: "Hébergement", revenus: sum("Hebergement"), fill: "#4f46e5" },
-      { name: "Restaurant", revenus: sum("Restaurant"), fill: "#f59e0b" },
-      { name: "Événements", revenus: sum("Evenement"), fill: "#10b981" },
+      { name: "Hébergement", revenus: cashflowSummary.caBySource.Hebergement, fill: "#4f46e5" },
+      { name: "Restaurant", revenus: cashflowSummary.caBySource.Restaurant, fill: "#f59e0b" },
+      { name: "Événements", revenus: cashflowSummary.caBySource.Evenement, fill: "#10b981" },
     ];
-  }, [factures]);
-
-  // Total Trésorerie Encaissée (Payées + Acomptes sur Émises)
-  const totalEntrees = useMemo(() => {
-    const officialFactures = (factures || []).filter((f) => !isProformaDocument(f));
-    const payees = officialFactures.filter((f) => f.statut === "payee");
-    const totalAcomptes = officialFactures
-      .filter((f) => f.statut === "emise")
-      .reduce((s, f) => s + Number(f.accompte || 0), 0);
-    return payees.reduce((s, f) => s + f.totalTTC, 0) + totalAcomptes;
-  }, [factures]);
-
-  // Flux de Trésorerie & Sorties RH
-  const cashflowSummary = useMemo(() => {
-    const salairesPayes = bulletinsRH
-      .filter((b) => b.statut === "paye")
-      .reduce((acc, b) => acc + (b.salaireNet || 0), 0);
-    const salairesTotalMois = bulletinsRH.reduce((acc, b) => acc + (b.salaireNet || 0), 0);
-    const avancesPayees = avancesRH
-      .filter((a) => a.statut === "approuve")
-      .reduce((acc, a) => acc + (a.montant || 0), 0);
-    const cotisationsTotales = bulletinsRH.reduce(
-      (acc, b) => acc + (b.totalCotisationsSalariales || 0) + (b.irsa || 0),
-      0
-    );
-    const valeurStock = (stockProduits || []).reduce(
-      (acc, p) => acc + (p.stock || 0) * (p.prixUnitaire || 0),
-      0
-    );
-
-    const totalSortiesRH = isRHActive ? salairesPayes + avancesPayees : 0;
-    const totalSortiesGlobal = totalSortiesRH;
-    const soldeNetExploitation = totalEntrees - totalSortiesGlobal;
-
-    return {
-      totalEntrees,
-      salairesPayes,
-      salairesTotalMois,
-      avancesPayees,
-      cotisationsTotales,
-      valeurStock,
-      totalSortiesRH,
-      totalSortiesGlobal,
-      soldeNetExploitation,
-    };
-  }, [totalEntrees, bulletinsRH, avancesRH, stockProduits, isRHActive]);
+  }, [cashflowSummary]);
 
   const cashflowChartData = useMemo(() => {
     return [
       {
         name: "Hébergement",
-        montant: ca.find((c) => c.name === "Hébergement")?.revenus || 0,
+        montant: cashflowSummary.caBySource.Hebergement,
         type: "Entrée",
         fill: "#10b981",
       },
       {
         name: "Restaurant",
-        montant: ca.find((c) => c.name === "Restaurant")?.revenus || 0,
+        montant: cashflowSummary.caBySource.Restaurant,
         type: "Entrée",
         fill: "#059669",
       },
       {
         name: "Événements",
-        montant: ca.find((c) => c.name === "Événements")?.revenus || 0,
+        montant: cashflowSummary.caBySource.Evenement,
         type: "Entrée",
         fill: "#34d399",
       },
       {
-        name: "Masse Salariale",
-        montant: cashflowSummary.salairesTotalMois,
-        type: "Sortie",
+        name: "Paie engagée",
+        montant: cashflowSummary.salairesEngagesMois,
+        type: "Engagement",
+        fill: "#f97316",
+      },
+      {
+        name: "Paie payée",
+        montant: cashflowSummary.salairesPayesMois,
+        type: "Décaissement",
         fill: "#ef4444",
       },
       {
-        name: "Avances Salaires",
-        montant: cashflowSummary.avancesPayees,
-        type: "Sortie",
+        name: "Avances décaissées",
+        montant: cashflowSummary.avancesDecaisseesMois,
+        type: "Décaissement",
         fill: "#f87171",
       },
     ];
-  }, [ca, cashflowSummary]);
+  }, [cashflowSummary]);
 
   function handleExportStats() {
     const rows = [
-      { Indicateur: "Recettes Hébergement", Montant: ca[0].revenus },
-      { Indicateur: "Recettes Restaurant", Montant: ca[1].revenus },
-      { Indicateur: "Recettes Événements", Montant: ca[2].revenus },
-      { Indicateur: "Total Trésorerie Encaissée", Montant: cashflowSummary.totalEntrees },
-      { Indicateur: "Masse Salariale du Mois", Montant: cashflowSummary.salairesTotalMois },
-      { Indicateur: "Avances Accordées", Montant: cashflowSummary.avancesPayees },
-      { Indicateur: "Solde Net d'Exploitation", Montant: cashflowSummary.soldeNetExploitation },
+      { Périmètre: selectedMonthLabel, Indicateur: "Recettes Hébergement (encaissées)", Montant: cashflowSummary.caBySource.Hebergement },
+      { Périmètre: selectedMonthLabel, Indicateur: "Recettes Restaurant (encaissées)", Montant: cashflowSummary.caBySource.Restaurant },
+      { Périmètre: selectedMonthLabel, Indicateur: "Recettes Événements (encaissées)", Montant: cashflowSummary.caBySource.Evenement },
+      { Périmètre: selectedMonthLabel, Indicateur: "Encaissements Période (payées + acomptes)", Montant: cashflowSummary.totalEntreesPeriod },
+      { Périmètre: "Cumul Global", Indicateur: "Cumul Encaissements Toutes Périodes", Montant: cashflowSummary.totalEntreesCumulGlobal },
+      { Périmètre: selectedMonthLabel, Indicateur: "Engagements Paie (bulletins validés/payés)", Montant: cashflowSummary.salairesEngagesMois },
+      { Périmètre: selectedMonthLabel, Indicateur: "Décaissements Paie Réels (bulletins payés)", Montant: cashflowSummary.salairesPayesMois },
+      { Périmètre: selectedMonthLabel, Indicateur: "Avances Salaires Décaissées", Montant: cashflowSummary.avancesDecaisseesMois },
+      { Périmètre: selectedMonthLabel, Indicateur: "Solde Net d'Exploitation Période", Montant: cashflowSummary.soldeNetExploitationPeriod },
+      { Périmètre: selectedMonthLabel, Indicateur: `Taux d'Occupation Global (${occupancySummary.occupiedRoomNights}/${occupancySummary.capacityRoomNights} nuitées)`, Montant: occupancySummary.globalOccupancyRate },
     ];
-    exportToCSV(rows, "rapport_statistiques_financieres");
+    exportToCSV(rows, `rapport_statistiques_financieres_${selectedMonth}`);
   }
 
   return (
@@ -302,7 +257,18 @@ export default function RapportsFinanciers() {
           </Typography>
         </Box>
 
-        <Stack direction="row" spacing={1.5}>
+        <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
+          <TextField
+            type="month"
+            size="small"
+            label="Période d'analyse"
+            value={selectedMonth}
+            onChange={(e) => {
+              if (e.target.value) setSelectedMonth(e.target.value);
+            }}
+            InputLabelProps={{ shrink: true }}
+            sx={{ bgcolor: "background.paper", minWidth: 170 }}
+          />
           <Button
             variant="outlined"
             size="small"
@@ -337,14 +303,14 @@ export default function RapportsFinanciers() {
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
               <Box>
                 <Typography variant="caption" fontWeight={800} color="#166534" textTransform="uppercase">
-                  Total Encaissé Réel
+                  Encaissé ({selectedMonthLabel})
                 </Typography>
                 <Typography variant="h5" fontWeight={900} color="#15803d" mt={0.5}>
-                  {cashflowSummary.totalEntrees.toLocaleString("fr-FR")}{" "}
+                  {cashflowSummary.totalEntreesPeriod.toLocaleString("fr-FR")}{" "}
                   <span style={{ fontSize: "0.85rem", fontWeight: 700 }}>Ar</span>
                 </Typography>
                 <Typography variant="caption" color="#166534" fontWeight={600} mt={0.5} display="block">
-                  Factures soldées + acomptes
+                  Cumul global : {cashflowSummary.totalEntreesCumulGlobal.toLocaleString("fr-FR")} Ar
                 </Typography>
               </Box>
               <Box
@@ -375,14 +341,14 @@ export default function RapportsFinanciers() {
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
               <Box>
                 <Typography variant="caption" fontWeight={800} color="#991b1b" textTransform="uppercase">
-                  Masse Salariale {isRHActive ? "(RH)" : ""}
+                  Engagements Paie {isRHActive ? `(${selectedMonthLabel})` : ""}
                 </Typography>
                 <Typography variant="h5" fontWeight={900} color="#b91c1c" mt={0.5}>
-                  {cashflowSummary.salairesTotalMois.toLocaleString("fr-FR")}{" "}
+                  {cashflowSummary.salairesEngagesMois.toLocaleString("fr-FR")}{" "}
                   <span style={{ fontSize: "0.85rem", fontWeight: 700 }}>Ar</span>
                 </Typography>
                 <Typography variant="caption" color="#991b1b" fontWeight={600} mt={0.5} display="block">
-                  {bulletinsRH.length} salarié(s) enregistrés
+                  Payés : {cashflowSummary.salairesPayesMois.toLocaleString("fr-FR")} Ar ({bulletinsRH.length} bulletins)
                 </Typography>
               </Box>
               <Box
@@ -413,14 +379,14 @@ export default function RapportsFinanciers() {
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
               <Box>
                 <Typography variant="caption" fontWeight={800} color="#9a3412" textTransform="uppercase">
-                  Avances Salaires Versées
+                  Avances Décaissées ({selectedMonthLabel})
                 </Typography>
                 <Typography variant="h5" fontWeight={900} color="#c2410c" mt={0.5}>
-                  {cashflowSummary.avancesPayees.toLocaleString("fr-FR")}{" "}
+                  {cashflowSummary.avancesDecaisseesMois.toLocaleString("fr-FR")}{" "}
                   <span style={{ fontSize: "0.85rem", fontWeight: 700 }}>Ar</span>
                 </Typography>
                 <Typography variant="caption" color="#9a3412" fontWeight={600} mt={0.5} display="block">
-                  Acomptes accordés
+                  Approuvées / déduites sur le mois
                 </Typography>
               </Box>
               <Box
@@ -451,19 +417,19 @@ export default function RapportsFinanciers() {
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
               <Box>
                 <Typography variant="caption" fontWeight={800} color="#3730a3" textTransform="uppercase">
-                  Solde d'Exploitation Net
+                  Solde Net ({selectedMonthLabel})
                 </Typography>
                 <Typography
                   variant="h5"
                   fontWeight={900}
-                  color={cashflowSummary.soldeNetExploitation >= 0 ? "#4338ca" : "#b91c1c"}
+                  color={cashflowSummary.soldeNetExploitationPeriod >= 0 ? "#4338ca" : "#b91c1c"}
                   mt={0.5}
                 >
-                  {cashflowSummary.soldeNetExploitation.toLocaleString("fr-FR")}{" "}
+                  {cashflowSummary.soldeNetExploitationPeriod.toLocaleString("fr-FR")}{" "}
                   <span style={{ fontSize: "0.85rem", fontWeight: 700 }}>Ar</span>
                 </Typography>
                 <Typography variant="caption" color="#3730a3" fontWeight={600} mt={0.5} display="block">
-                  Recettes nettes moins charges
+                  Encaissé période − décaissements RH réels
                 </Typography>
               </Box>
               <Box
@@ -488,10 +454,10 @@ export default function RapportsFinanciers() {
             <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2}>
               <Box>
                 <Typography variant="h6" fontWeight={800} color="#0f172a">
-                  Chiffre d'Affaires Encaissé par Activité
+                  Chiffre d'Affaires Encaissé par Activité ({selectedMonthLabel})
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  Montants réels perçus sur factures soldées (Ariary)
+                  Montants perçus sur factures officielles soldées de la période (Ariary)
                 </Typography>
               </Box>
               <Stack direction="row" spacing={1}>
@@ -546,13 +512,13 @@ export default function RapportsFinanciers() {
         <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2}>
           <Box>
             <Typography variant="h6" fontWeight={800} color="#0f172a">
-              Taux d'Occupation par Chambre (%) — Mois en cours
+              Taux d'Occupation par Chambre (%) — {selectedMonthLabel}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              Ratio de nuitées occupées sur le nombre total de jours du mois ({format(new Date(), "MMMM yyyy", { locale: fr })})
+              Nuitées occupées réelles / {daysInPeriod} jours · Taux global : {occupancySummary.globalOccupancyRate}% ({occupancySummary.occupiedRoomNights}/{occupancySummary.capacityRoomNights} nuitées)
             </Typography>
           </Box>
-          <Chip label="Capacité Hébergement" size="small" variant="outlined" sx={{ fontWeight: 700 }} />
+          <Chip label={`${occupancySummary.globalOccupancyRate}% global`} size="small" variant="outlined" sx={{ fontWeight: 700 }} />
         </Stack>
         <ResponsiveContainer width="100%" height={260}>
           <BarChart data={occData}>

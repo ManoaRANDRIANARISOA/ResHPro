@@ -39,6 +39,8 @@ import {
   useValidateProforma,
 } from "@/services/api";
 import { Evenement, EvenementSession, isProformaDocument } from "@shared/api";
+import { buildAndValidateEvenementPayload } from "@shared/domain/evenements";
+import { exportToCSV } from "@/lib/export";
 import { useNavigate } from "react-router-dom";
 import { useTenant } from "@/contexts/TenantContext";
 import MusicNoteIcon from "@mui/icons-material/MusicNote";
@@ -185,10 +187,13 @@ export default function RestoEvenements() {
 
   // --- Dialog : Nouvel événement (formulaire avant création en DB) ---
   const [newEventDialog, setNewEventDialog] = useState(false);
+  const [newEventError, setNewEventError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [newEventForm, setNewEventForm] = useState({
     nom: "",
     date: format(new Date(), "yyyy-MM-dd"),
     heures: "19:00–22:00",
+    nb: 10,
     contact: "",
     type: "musique" as NonNullable<Evenement["type"]>,
   });
@@ -251,30 +256,23 @@ export default function RestoEvenements() {
 
   function onSave() {
     if (!selected) return;
-    const willBeConfirmed = form.statut === "confirme";
-    if (willBeConfirmed) {
-      const nom = form.nom ?? selected.nom;
-      const date = form.date ?? selected.date;
-      const heures = form.heures ?? selected.heures;
-      const contact = form.contact ?? selected.contact;
-      if (!nom || !date || !heures || !contact) {
-        alert("Veuillez remplir Client, Nom, Date et Heures avant confirmation.");
-        return;
-      }
-    }
-
-    const payload: Partial<Evenement> = {
+    setSaveError(null);
+    const result = buildAndValidateEvenementPayload({
+      ...selected,
       ...form,
-    };
-    if (form.sessions && form.sessions.length > 0) {
-      payload.date = form.sessions[0].date;
-      payload.heures = form.sessions[0].heures;
+    });
+    if (!result.ok || !result.payload) {
+      setSaveError(result.error || "Données d'événement invalides.");
+      return;
     }
 
-    update.mutate({ id: selected.id, ...payload } as any, {
+    update.mutate({ id: selected.id, ...result.payload } as any, {
       onSuccess: (ev) => {
         if (ev?.date) setMonthRef(startOfMonth(new Date(ev.date)));
         setSelectedId(ev.id);
+      },
+      onError: (err: any) => {
+        setSaveError(err?.message || "Erreur lors de l'enregistrement de l'événement.");
       },
     });
   }
@@ -394,10 +392,12 @@ export default function RestoEvenements() {
 
   function newEvent() {
     // Ouvre le dialog de création AVANT d'écrire en Firestore
+    setNewEventError(null);
     setNewEventForm({
       nom: "",
       date: format(monthRef, "yyyy-MM-dd"),
       heures: "19:00–22:00",
+      nb: 10,
       contact: "",
       type: "musique",
     });
@@ -405,43 +405,47 @@ export default function RestoEvenements() {
   }
 
   function handleConfirmNewEvent() {
-    if (!newEventForm.nom.trim() || !newEventForm.date || !newEventForm.contact.trim()) return;
-    create.mutate(
-      {
-        nom: newEventForm.nom.trim(),
-        date: newEventForm.date,
-        heures: newEventForm.heures,
-        nb: 0,
-        contact: newEventForm.contact.trim(),
-        statut: "planifie",
-        type: newEventForm.type,
-        montantTotal: 0,
-        sessions: [],
+    setNewEventError(null);
+    const result = buildAndValidateEvenementPayload({
+      nom: newEventForm.nom,
+      date: newEventForm.date,
+      heures: newEventForm.heures,
+      nb: newEventForm.nb,
+      contact: newEventForm.contact,
+      statut: "planifie",
+      type: newEventForm.type,
+      montantTotal: 0,
+      sessions: [],
+    });
+    if (!result.ok || !result.payload) {
+      setNewEventError(result.error || "Données d'événement invalides.");
+      return;
+    }
+    create.mutate(result.payload, {
+      onSuccess: (ev) => {
+        setSelectedId(ev.id);
+        setMonthRef(startOfMonth(new Date(ev.date)));
+        setForm(ev);
+        focusDetails();
+        setNewEventDialog(false);
       },
-      {
-        onSuccess: (ev) => {
-          setSelectedId(ev.id);
-          setMonthRef(startOfMonth(new Date(ev.date)));
-          setForm(ev);
-          focusDetails();
-          setNewEventDialog(false);
-        },
-      }
-    );
+      onError: (err: any) => {
+        setNewEventError(err?.message || "Erreur lors de la création de l'événement.");
+      },
+    });
   }
 
   function exportCsv() {
-    const rows = [
-      ["Nom", "Date", "Heures", "Capacité", "Statut", "Type", "Contact"],
-      ...((data || []).map((e) => [e.nom, e.date, e.heures, String(e.nb), e.statut || "", e.type || "", e.contact])),
-    ];
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "evenements.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+    const rows = (data || []).map((e) => ({
+      Nom: e.nom,
+      Date: e.date,
+      Heures: e.heures,
+      Capacité: Number(e.nb ?? 0),
+      Statut: e.statut || "",
+      Type: e.type || "",
+      Contact: e.contact,
+    }));
+    exportToCSV(rows, "evenements");
   }
 
   function handleDeleteClick() {
@@ -561,9 +565,14 @@ export default function RestoEvenements() {
               </Button>
             )}
             <Button variant="outlined" onClick={onDuplicate} disabled={!selected} size="small">Dupliquer</Button>
-            <Button variant="contained" onClick={onSave} disabled={!selected || !form.nom || !form.date || !form.heures || !form.contact} size="small">Valider</Button>
+            <Button variant="contained" onClick={onSave} disabled={!selected || update.isPending} size="small">Valider</Button>
           </Stack>
         </Stack>
+        {saveError && (
+          <Alert severity="error" onClose={() => setSaveError(null)} sx={{ mb: 1.5 }}>
+            {saveError}
+          </Alert>
+        )}
 
         {!selected && (
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 300 }}>
@@ -774,6 +783,11 @@ export default function RestoEvenements() {
         <DialogTitle fontWeight={800}>Nouvel événement</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
+            {newEventError && (
+              <Alert severity="error" onClose={() => setNewEventError(null)}>
+                {newEventError}
+              </Alert>
+            )}
             <Alert severity="info" sx={{ fontSize: "0.8rem" }}>
               Remplissez les informations essentielles. L'événement sera créé en statut <strong>Planifié</strong> et pourra être complété ensuite.
             </Alert>
@@ -810,6 +824,15 @@ export default function RestoEvenements() {
               onChange={(e) => setNewEventForm((f) => ({ ...f, contact: e.target.value }))}
               placeholder="Nom du client ou organisateur"
             />
+            <TextField
+              label="Capacité (nb personnes) *"
+              type="number"
+              size="small"
+              fullWidth
+              value={newEventForm.nb}
+              inputProps={{ min: 1 }}
+              onChange={(e) => setNewEventForm((f) => ({ ...f, nb: parseInt(e.target.value || "0", 10) }))}
+            />
             <Select
               size="small"
               value={newEventForm.type}
@@ -829,7 +852,7 @@ export default function RestoEvenements() {
           <Button onClick={() => setNewEventDialog(false)}>Annuler</Button>
           <Button
             variant="contained"
-            disabled={!newEventForm.nom.trim() || !newEventForm.date || !newEventForm.contact.trim() || create.isPending}
+            disabled={!newEventForm.nom.trim() || !newEventForm.date || !newEventForm.contact.trim() || Number(newEventForm.nb) <= 0 || create.isPending}
             onClick={handleConfirmNewEvent}
           >
             {create.isPending ? "Création..." : "Créer l'événement"}
