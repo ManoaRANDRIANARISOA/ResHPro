@@ -222,6 +222,7 @@ export default function HebergementTarifs() {
     nom: "",
     description: "",
     typeCalcul: "par_nuitee",
+    scope: "per_reservation",
     montant: 0,
     actif: true,
   });
@@ -472,6 +473,7 @@ export default function HebergementTarifs() {
       nom: "",
       description: "",
       typeCalcul: "par_nuitee",
+      scope: "per_reservation",
       montant: 0,
       actif: true,
     });
@@ -485,6 +487,7 @@ export default function HebergementTarifs() {
       nom: tax.nom,
       description: tax.description || "",
       typeCalcul: tax.typeCalcul,
+      scope: tax.scope ?? (tax.typeCalcul === "fixe" ? "per_reservation" : "per_night_per_room"),
       montant: tax.montant,
       actif: tax.actif,
     });
@@ -493,6 +496,12 @@ export default function HebergementTarifs() {
 
   function handleSaveTax() {
     if (!isDirectionOrAdmin || !taxForm.nom.trim()) return;
+    const effectiveScope: HebergementTaxe["scope"] | undefined =
+      taxForm.typeCalcul === "fixe"
+        ? taxForm.scope === "per_stay"
+          ? "per_stay"
+          : "per_reservation"
+        : undefined;
     let updated: HebergementTaxe[];
     if (editingTax) {
       updated = taxes.map((t) =>
@@ -502,6 +511,7 @@ export default function HebergementTarifs() {
               nom: taxForm.nom.trim(),
               description: taxForm.description.trim(),
               typeCalcul: taxForm.typeCalcul,
+              ...(effectiveScope ? { scope: effectiveScope } : { scope: undefined }),
               montant: taxForm.montant,
               actif: taxForm.actif,
             }
@@ -513,6 +523,7 @@ export default function HebergementTarifs() {
         nom: taxForm.nom.trim(),
         description: taxForm.description.trim(),
         typeCalcul: taxForm.typeCalcul,
+        ...(effectiveScope ? { scope: effectiveScope } : {}),
         montant: taxForm.montant,
         actif: taxForm.actif,
       };
@@ -1170,11 +1181,23 @@ export default function HebergementTarifs() {
               value={taxForm.typeCalcul}
               onChange={(e) => setTaxForm({ ...taxForm, typeCalcul: e.target.value as any })}
             >
-              <MenuItem value="fixe">Montant fixe forfaitaire (par séjour)</MenuItem>
+              <MenuItem value="fixe">Montant fixe forfaitaire</MenuItem>
               <MenuItem value="par_nuitee">Par nuitée de séjour (ex: 5 000 Ar × nombre de nuits)</MenuItem>
               <MenuItem value="par_chambre_nuitee">Par chambre × nuitée</MenuItem>
               <MenuItem value="par_personne_nuitee">Par personne × nuitée</MenuItem>
             </Select>
+
+            {taxForm.typeCalcul === "fixe" && (
+              <Select
+                label="Portée du forfait fixe"
+                fullWidth
+                value={taxForm.scope === "per_stay" ? "per_stay" : "per_reservation"}
+                onChange={(e) => setTaxForm({ ...taxForm, scope: e.target.value as any })}
+              >
+                <MenuItem value="per_reservation">Par dossier / facture (appliquée 1 seule fois)</MenuItem>
+                <MenuItem value="per_stay">Par séjour / chambre (répétée par séjour)</MenuItem>
+              </Select>
+            )}
 
             <TextField
               label="Tarif en Ariary (Ar)"

@@ -136,7 +136,7 @@ function AuthenticatedTenantRoutes() {
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={<Dashboard />} />
 
-        <Route path="hebergement" element={<Navigate to="hebergement/gestion" replace />} />
+        <Route path="hebergement" element={<Navigate to="gestion" replace />} />
         <Route path="hebergement/gestion" element={
           <RouteGuard allowed={["admin","direction","resp_hebergement","reception","economat","dircom"]}><GestionChambres /></RouteGuard>
         } />
@@ -150,7 +150,7 @@ function AuthenticatedTenantRoutes() {
           <RouteGuard allowed={["admin","direction","resp_hebergement"]}><HebergementTarifs /></RouteGuard>
         } />
 
-        <Route path="resto" element={<Navigate to="resto/plan" replace />} />
+        <Route path="resto" element={<Navigate to="plan" replace />} />
         <Route path="resto/plan" element={
           <RouteGuard allowed={["admin","direction","resp_resto","chef_salle","serveur","cuisine","bar","comptoir","reception"]}><RestoPlan /></RouteGuard>
         } />
@@ -163,7 +163,7 @@ function AuthenticatedTenantRoutes() {
         <Route path="resto/stock" element={
           <RouteGuard allowed={["admin","direction","resp_resto","economat","cuisine","bar","comptoir"]}><RestoStock /></RouteGuard>
         } />
-        <Route path="stock" element={<Navigate to="stock/dashboard" replace />} />
+        <Route path="stock" element={<Navigate to="dashboard" replace />} />
         <Route path="stock/dashboard" element={
           <RouteGuard allowed={["admin","direction","resp_resto","resp_hebergement","economat"]}><StockDashboard /></RouteGuard>
         } />

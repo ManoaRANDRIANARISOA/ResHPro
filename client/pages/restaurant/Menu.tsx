@@ -982,14 +982,21 @@ function SubstitutionRow({ ingId, ingNom, qtyRequired, unite, stockProduits, onS
               label={`Quantité à déduire (${selectedStock.unite})`}
               type="number"
               value={qty}
-              onChange={(e) => setQty(parseFloat(e.target.value) || 0)}
+              onChange={(e) => {
+                const parsed = parseFloat(e.target.value);
+                setQty(Number.isFinite(parsed) && parsed > 0 ? parsed : 0);
+              }}
               sx={{ width: 150 }}
-              inputProps={{ step: "0.01" }}
+              inputProps={{ step: "0.01", min: 0.01 }}
             />
             <Button 
               variant="contained" 
               size="small"
-              onClick={() => onSubstitute(selectedStock.id, selectedStock.nom, qty)}
+              disabled={!Number.isFinite(qty) || qty <= 0}
+              onClick={() => {
+                if (!Number.isFinite(qty) || qty <= 0) return;
+                onSubstitute(selectedStock.id, selectedStock.nom, qty);
+              }}
             >
               Valider
             </Button>

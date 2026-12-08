@@ -321,6 +321,10 @@ export default function RestoEvenements() {
     }
 
     const montant = Number(form.montantTotal ?? selected.montantTotal ?? 0);
+    if (!Number.isFinite(montant) || montant < 0) {
+      alert("Le montant total convenu ne peut pas être négatif.");
+      return;
+    }
     const clientNom = form.contact || selected.contact || "Client";
     const nomEvent = form.nom || selected.nom;
     const sessions = form.sessions && form.sessions.length > 0 ? form.sessions : [];
@@ -577,7 +581,14 @@ export default function RestoEvenements() {
               type="number"
               label="Tarif convenu / Montant total (Ar)"
               value={form.montantTotal ?? ""}
-              onChange={(e) => setForm((f) => ({ ...f, montantTotal: parseFloat(e.target.value || "0") }))}
+              onChange={(e) => {
+                const parsed = parseFloat(e.target.value || "0");
+                setForm((f) => ({
+                  ...f,
+                  montantTotal: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+                }));
+              }}
+              inputProps={{ min: 0 }}
               helperText="Montant convenu avec le client (saisie manuelle de l'établissement)"
             />
             <Stack direction="row" gap={1}>

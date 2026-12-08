@@ -217,6 +217,9 @@ export default function Financier() {
   const { user } = useAuth();
   const userEmail = (user?.email || "").toLowerCase();
   const canModifyInvoice = (role === "admin" || role === "direction" || Boolean(user?.superAdmin)) && !isDircom;
+  const dircomScope = config?.policies?.dircomScope ?? "all";
+  const billingMode = config?.policies?.billingMode ?? "per_stay";
+  const restrictDircomToOwn = isDircom && dircomScope === "own";
 
   // Réservations initiées par l'utilisateur connecté (pour le cloisonnement DirCom)
   const { data: hebergementReservations } = useHebergementReservations();
@@ -241,12 +244,15 @@ export default function Financier() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedUninvoicedResId, setSelectedUninvoicedResId] = useState<string | null>(null);
 
-  // Réservations hébergement sans facture définitive émise (Règle d'or : 1 réservation = 1 seule facture définitive)
+  // Réservations hébergement sans facture définitive émise (harmonisé ADR-001 billingMode & dircomScope)
   const uninvoicedReservations = useMemo(() => {
-    const allRes = hebergementReservations || [];
+    let allRes = hebergementReservations || [];
+    if (restrictDircomToOwn) {
+      allRes = allRes.filter((r) => (r.createdBy || "").toLowerCase() === userEmail);
+    }
     const allFac = factures || [];
 
-    let unbilled = allRes.filter((r) => isReservationUninvoiced(r, allFac));
+    let unbilled = allRes.filter((r) => isReservationUninvoiced(r, allFac, billingMode));
 
     if (q.trim()) {
       const query = q.trim().toLowerCase();
@@ -266,7 +272,7 @@ export default function Financier() {
         };
       })
       .sort((a, b) => new Date(b.dateDebut).getTime() - new Date(a.dateDebut).getTime());
-  }, [hebergementReservations, factures, isDircom, userEmail, q, clients]);
+  }, [hebergementReservations, factures, restrictDircomToOwn, billingMode, userEmail, q, clients]);
 
   const selectedUninvoicedRes = useMemo(() => {
     return (
@@ -490,8 +496,8 @@ export default function Financier() {
       });
     }
 
-    // Cloisonnement strict pour DirCom : uniquement les factures de ses propres réservations
-    if (isDircom) {
+    // Cloisonnement DirCom harmonisé selon config.policies.dircomScope (ADR-001)
+    if (restrictDircomToOwn) {
       base = base.filter((f) => {
         const isAuthor = (f.createdBy || "").toLowerCase() === userEmail;
         const isMyRes = f.reservationId ? myReservationIds.has(f.reservationId) : false;
@@ -500,7 +506,7 @@ export default function Financier() {
     }
 
     return base.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [factures, q, clientIdParam, clients, statusFilter, sourceFilter, agencyFilter, selectedSpecificAgency, isDircom, userEmail, myReservationIds]);
+  }, [factures, q, clientIdParam, clients, statusFilter, sourceFilter, agencyFilter, selectedSpecificAgency, restrictDircomToOwn, userEmail, myReservationIds]);
 
   const selected = list.find((f) => f.id === selectedId) || list[0] || null;
 
@@ -526,7 +532,7 @@ export default function Financier() {
   // Calculs KPIs
   const kpis = useMemo(() => {
     let all = factures || [];
-    if (isDircom) {
+    if (restrictDircomToOwn) {
       all = all.filter((f) => {
         const isAuthor = (f.createdBy || "").toLowerCase() === userEmail;
         const isMyRes = f.reservationId ? myReservationIds.has(f.reservationId) : false;
@@ -580,7 +586,7 @@ export default function Financier() {
       countProformas: proformas.length,
       proformasItems: proformas,
     };
-  }, [factures, isDircom, userEmail, myReservationIds]);
+  }, [factures, restrictDircomToOwn, userEmail, myReservationIds]);
 
   // Détail des proformas par Agence & Client pour clarté totale et dé-lumping
   const proformasBreakdown = useMemo(() => {
@@ -2230,6 +2236,15 @@ export default function Financier() {
                       label={<Typography variant="caption" fontWeight={600}>Inclure signature</Typography>}
                       sx={{ mr: 1, color: "text.secondary" }}
                     />
+                    {!isProformaDocument(selected) ? (
+                      <Chip
+                        size="small"
+                        color="primary"
+                        variant="outlined"
+                        label="Facture Définitive (verrouillée)"
+                        sx={{ fontWeight: 700, mr: 0.5 }}
+                      />
+                    ) : (
                     <Select
                       size="small"
                       disabled={!canModifyInvoice || updateFacture.isPending || validateProforma.isPending}
@@ -2297,6 +2312,7 @@ export default function Financier() {
                       <MenuItem value="proforma">📋 Proforma</MenuItem>
                       <MenuItem value="devis">📝 Devis</MenuItem>
                     </Select>
+                    )}
                     <Button
                       size="small"
                       variant="contained"
@@ -2402,7 +2418,7 @@ export default function Financier() {
                         Modifier
                       </Button>
                     )}
-                    {!isProformaDocument(selected) && selected.statut !== "payee" && (
+                    {!isProformaDocument(selected) && selected.statut !== "payee" && selected.statut !== "annulee" && (
                       <Button
                         size="small"
                         color="success"
@@ -2945,6 +2961,13 @@ export default function Financier() {
                     select
                     label="Type de Document"
                     fullWidth
+                    disabled={
+                      isEditing &&
+                      Boolean(
+                        editingFactureId &&
+                          !isProformaDocument(factures?.find((f) => f.id === editingFactureId))
+                      )
+                    }
                     value={formMeta.typeDocument || "facture"}
                     onChange={(e) => setFormMeta(prev => ({ ...prev, typeDocument: e.target.value as any }))}
                   >

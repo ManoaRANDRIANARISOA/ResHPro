@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Reservation, Stay, getReservationStays, FactureLigne, isProformaDocument, isOfficialInvoice } from "@shared/api";
+import { Reservation, Stay, getReservationStays, isProformaDocument, isOfficialInvoice, type Facture } from "@shared/api";
 import { toHotelYMD, addDaysToYMD, parseHotelYMDToNoon } from "@shared/hotelDates";
+import { calculateHebergementInvoiceLines } from "@shared/domain/hebergementBilling";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
@@ -231,114 +232,27 @@ export async function generateHebergementInvoice(
     const cli = await fetchDoc<any>(tenantId, "clients", reservation.clientId);
     const configDoc = await fetchDoc<TenantConfig>(tenantId, "config", "main");
 
-    const roomLines: FactureLigne[] = [];
-    const formulaLines: FactureLigne[] = [];
-    const taxLines: FactureLigne[] = [];
-
-    let roomsTotal = 0;
-    let formulaTotal = 0;
-    let taxesTotal = 0;
+    const roomsMap: Record<string, Chambre> = {};
+    await Promise.all(
+      Array.from(new Set(targetedStays.map((s) => s.chambreId).filter(Boolean))).map(async (chId) => {
+        try {
+          const rDoc = await fetchDoc<Chambre>(tenantId, "chambres", chId);
+          if (rDoc) roomsMap[chId] = rDoc;
+        } catch {}
+      })
+    );
 
     const taxesList: HebergementTaxe[] =
       configDoc?.hebergementTaxes && configDoc.hebergementTaxes.length > 0
         ? configDoc.hebergementTaxes
         : DEFAULT_HEBERGEMENT_TAXES;
 
-    for (const stay of targetedStays) {
-      let room: Chambre | null = null;
-      try {
-        room = await fetchDoc<Chambre>(tenantId, "chambres", stay.chambreId);
-      } catch {}
-
-      const sStart = new Date(stay.dateDebut);
-      const sEnd = new Date(stay.dateFin || stay.dateDebut);
-      const nights = Math.max(1, eachDayOfInterval({ start: sStart, end: sEnd }).length - 1);
-      const tarif = stay.tarifBase ?? room?.tarif_base ?? 0;
-      const roomNumber = room?.numero ?? stay.chambreId;
-      const stayPeriodLabel = `Séjour du ${sStart.toLocaleDateString("fr-FR")} au ${sEnd.toLocaleDateString("fr-FR")} — ${roomNumber}`;
-
-      // Ligne Nuitée
-      const roomMontant = tarif * nights;
-      roomsTotal += roomMontant;
-      roomLines.push({
-        stayId: stay.id,
-        stayPeriodText: stayPeriodLabel,
-        description: `Nuitée ${roomNumber} (${sStart.toLocaleDateString("fr-FR")} – ${sEnd.toLocaleDateString("fr-FR")})`,
-        qte: nights,
-        pu: tarif,
-      });
-
-      // Ligne Pack / Formule
-      const packNom = stay.packNom || reservation.packNom;
-      const packPrix = stay.packPrix ?? reservation.packPrix;
-      const packTypeCalcul = stay.packTypeCalcul || reservation.packTypeCalcul;
-      const nbPersons = stay.nbPersonnes || reservation.nbPersonnes || 1;
-
-      if (packNom && packPrix && packPrix > 0) {
-        if (packTypeCalcul === "par_personne_nuit") {
-          const qty = nights * nbPersons;
-          formulaTotal += packPrix * qty;
-          formulaLines.push({
-            stayId: stay.id,
-            stayPeriodText: stayPeriodLabel,
-            description: `Formule ${packNom} (${nbPersons} pers. × ${nights} nuit${nights > 1 ? "s" : ""})`,
-            qte: qty,
-            pu: packPrix,
-          });
-        } else if (packTypeCalcul === "par_chambre_nuit") {
-          formulaTotal += packPrix * nights;
-          formulaLines.push({
-            stayId: stay.id,
-            stayPeriodText: stayPeriodLabel,
-            description: `Formule ${packNom} (${nights} nuit${nights > 1 ? "s" : ""})`,
-            qte: nights,
-            pu: packPrix,
-          });
-        } else {
-          // Forfait fixe
-          formulaTotal += packPrix;
-          formulaLines.push({
-            stayId: stay.id,
-            stayPeriodText: stayPeriodLabel,
-            description: `Formule ${packNom} (Forfait séjour)`,
-            qte: 1,
-            pu: packPrix,
-          });
-        }
-      }
-
-      // Taxes de séjour
-      taxesList
-        .filter((t) => t.actif)
-        .forEach((taxe) => {
-          let qte = 1;
-          let desc = taxe.nom;
-          if (taxe.typeCalcul === "fixe") {
-            qte = 1;
-          } else if (taxe.typeCalcul === "par_nuitee") {
-            qte = nights;
-            desc = `${taxe.nom} (${nights} nuit${nights > 1 ? "s" : ""})`;
-          } else if (taxe.typeCalcul === "par_chambre_nuitee") {
-            qte = nights;
-            desc = `${taxe.nom} (${nights} nuit${nights > 1 ? "s" : ""})`;
-          } else if (taxe.typeCalcul === "par_personne_nuitee") {
-            qte = nights * nbPersons;
-            desc = `${taxe.nom} (${nbPersons} pers. × ${nights} nuit${nights > 1 ? "s" : ""})`;
-          }
-          const montant = taxe.montant * qte;
-          taxesTotal += montant;
-          taxLines.push({
-            stayId: stay.id,
-            stayPeriodText: stayPeriodLabel,
-            description: desc,
-            qte,
-            pu: taxe.montant,
-          });
-        });
-    }
-
-    const total = roomsTotal + formulaTotal + taxesTotal;
-    const lignes = [...roomLines, ...formulaLines, ...taxLines];
+    const { total, lignes } = calculateHebergementInvoiceLines(
+      targetedStays,
+      roomsMap,
+      taxesList,
+      reservation
+    );
 
     const docType = options?.typeDocument || (reservation as any).typeDocument || "proforma";
     const targetedStayIds = targetedStays.map((s) => s.id);
@@ -528,7 +442,8 @@ export async function generateHebergementInvoice(
 
     // CAS D : Aucun document existant -> Création officielle avec suite séquentielle distincte
     const prefix = configDoc?.invoicePrefix || "RESI";
-    const dFirst = targetedStays.length > 0 ? new Date(targetedStays[0].dateDebut) : new Date();
+    const dFirstRaw = targetedStays.length > 0 ? new Date(targetedStays[0].dateDebut) : new Date();
+    const dFirst = isNaN(dFirstRaw.getTime()) ? new Date() : dFirstRaw;
     const numero = await generateSequentialDocumentNumber(
       tenantId,
       docType,
@@ -536,11 +451,14 @@ export async function generateHebergementInvoice(
       prefix
     );
 
+    const parsedDue = reservation.dateDebut ? new Date(reservation.dateDebut) : new Date();
+    const safeDueDateIso = !isNaN(parsedDue.getTime()) ? parsedDue.toISOString() : new Date().toISOString();
+
     const created: any = {
       numero,
       typeDocument: docType,
       date: new Date().toISOString(),
-      dueDate: new Date(reservation.dateDebut).toISOString(),
+      dueDate: safeDueDateIso,
       reservationId: reservation.id,
       stayIds: targetedStayIds,
       clientId: reservation.clientId || "",
@@ -642,6 +560,25 @@ export function useCreateHebergementReservation() {
   });
 }
 
+/**
+ * Détermine si une proforma doit être annulée lors d'une mise à jour de réservation :
+ * uniquement si une facture officielle active du même dossier couvre les mêmes séjours (stayIds)
+ * ou est un document global sans stayIds (évite d'annuler la proforma du Séjour 2 quand seul le Séjour 1 est facturé).
+ */
+export function findSupersedingOfficialInvoice(
+  proforma: Pick<Facture, "id" | "stayIds" | "statut" | "typeDocument" | "numero">,
+  factures: Array<Pick<Facture, "id" | "stayIds" | "statut" | "typeDocument" | "numero">>
+) {
+  if (!isProformaDocument(proforma) || proforma.statut === "annulee") return undefined;
+  const pStayIds = Array.isArray(proforma.stayIds) ? proforma.stayIds : [];
+  return factures.find((off) => {
+    if (!isOfficialInvoice(off)) return false;
+    const offStayIds = Array.isArray(off.stayIds) ? off.stayIds : [];
+    if (offStayIds.length === 0 || pStayIds.length === 0) return true;
+    return pStayIds.some((sid) => offStayIds.includes(sid));
+  });
+}
+
 export function useUpdateHebergementReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
@@ -681,14 +618,14 @@ export function useUpdateHebergementReservation() {
       const facturesLies = Array.from(facturesMap.values());
 
       if (facturesLies && facturesLies.length > 0) {
-        const hasOfficial = facturesLies.some((f) => !isProformaDocument(f) && f.statut !== "annulee");
         for (const f of facturesLies) {
-          if (hasOfficial && isProformaDocument(f) && f.statut !== "annulee") {
-            // Proforma obsolète : l'annuler pour éviter le doublon d'affichage
+          const supersedingOfficial = findSupersedingOfficialInvoice(f, facturesLies);
+          if (supersedingOfficial && isProformaDocument(f) && f.statut !== "annulee") {
+            // Proforma obsolète : annulée uniquement si une facture officielle couvre le(s) même(s) séjour(s)
             try {
               await updateTenantDoc(tenantId, "factures", f.id, {
                 statut: "annulee",
-                notes: "Proforma remplacée par la Facture Définitive active",
+                notes: `Proforma remplacée par la Facture Définitive ${supersedingOfficial.numero}`,
               });
             } catch (e) {}
             continue;

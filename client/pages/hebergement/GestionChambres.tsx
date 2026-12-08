@@ -83,7 +83,12 @@ import {
   Client,
   ReservationChambreDetail,
   Stay,
+  generateUniqueStayId,
   getReservationStays,
+  getStayActiveProforma,
+  getStayOfficialInvoice,
+  hasDefinitiveInvoice,
+  isOfficialInvoice,
   isProformaDocument,
   isReservationUninvoiced,
 } from "@shared/api";
@@ -224,7 +229,9 @@ export default function GestionChambres() {
     setCreateModalOpen(true);
   };
 
-  const { publicConfig, tenantId } = useTenant();
+  const { publicConfig, config, tenantId } = useTenant();
+  const billingMode = config?.policies?.billingMode ?? "per_stay";
+  const dircomScope = config?.policies?.dircomScope ?? "all";
   const navigate = useNavigate();
   const [view, setView] = useState<View>("month");
   const [dateRef, setDateRef] = useState<Date>(startOfMonth(new Date()));
@@ -341,7 +348,11 @@ export default function GestionChambres() {
   const [listSearch, setListSearch] = useState("");
 
   const { upcomingList, unbilledList, pastList, filteredList } = useMemo(() => {
-    const all = list || [];
+    const baseList =
+      isDircom && dircomScope === "own"
+        ? (list || []).filter((r) => (r.createdBy || "").toLowerCase() === userEmail)
+        : list || [];
+    const all = baseList;
     const today = startOfDay(new Date());
 
     const isUpcoming = (r: Reservation) => {
@@ -350,7 +361,7 @@ export default function GestionChambres() {
       return dEnd >= today && st !== "annulee" && st !== "terminee";
     };
 
-    const isUnbilled = (r: Reservation) => isReservationUninvoiced(r, factures || []);
+    const isUnbilled = (r: Reservation) => isReservationUninvoiced(r, factures || [], billingMode);
 
     const upcoming = all
       .filter(isUpcoming)
@@ -392,7 +403,7 @@ export default function GestionChambres() {
       pastList: past,
       filteredList: targetBase,
     };
-  }, [list, factures, listTab, listSearch, clients, rooms]);
+  }, [list, factures, listTab, listSearch, clients, rooms, billingMode, dircomScope, isDircom, userEmail]);
 
   const paginatedList = useMemo(() => {
     const start = listPage * listRowsPerPage;
@@ -1433,7 +1444,7 @@ function CreateReservationForm({
     });
   }
 
-  const selectedRoomEntries = Object.entries(selectedRoomsMap);
+  const selectedRoomEntries = useMemo(() => Object.entries(selectedRoomsMap), [selectedRoomsMap]);
   const totalStaysCount = selectedRoomEntries.reduce((sum, [, ranges]) => sum + ranges.length, 0);
   const isValid =
     (form.clientId || form.clientNom.trim()) && selectedRoomEntries.length > 0;
@@ -1504,7 +1515,7 @@ function CreateReservationForm({
           tarifBase: ch?.tarif_base || 0,
         });
         allStays.push({
-          id: `stay_${stayIndex}`,
+          id: generateUniqueStayId(),
           chambreId: rId,
           dateDebut: toHotelStorageISO(range.start),
           dateFin: toHotelStorageISO(range.end),
@@ -1934,10 +1945,12 @@ function CreateReservationForm({
               ? config.hebergementTaxes.filter((t) => t.actif)
               : DEFAULT_HEBERGEMENT_TAXES;
 
+            const staysCountCreate = Math.max(1, roomItems.length);
             const taxItems = activeTaxes.map((t) => {
               let qte = 1;
-              if (t.typeCalcul === "fixe") qte = 1;
-              else if (t.typeCalcul === "par_nuitee") qte = maxNights;
+              if (t.typeCalcul === "fixe") {
+                qte = (t.scope ?? "per_reservation") === "per_stay" ? staysCountCreate : 1;
+              } else if (t.typeCalcul === "par_nuitee") qte = maxNights;
               else if (t.typeCalcul === "par_chambre_nuitee") qte = totalRoomNights;
               else if (t.typeCalcul === "par_personne_nuitee") qte = maxNights * (form.nbPersonnes || 1);
               const cost = t.montant * qte;
@@ -2119,6 +2132,9 @@ function EditReservation({
 
   const [selectedPackId, setSelectedPackId] = useState<string>(r.packId || availablePacks[0]?.id || "chambre_seule");
   const selectedPack = availablePacks.find((p) => p.id === selectedPackId) || availablePacks[0];
+  const [applyCatalogTarif, setApplyCatalogTarif] = useState(false);
+  const [packOverridden, setPackOverridden] = useState(false);
+  const generatedStayIdsRef = useRef<Map<string, string>>(new Map());
 
   const currentClient = clients?.find((c) => c.id === r.clientId);
 
@@ -2334,7 +2350,7 @@ function EditReservation({
     });
   }
 
-  const selectedRoomEntries = Object.entries(selectedRoomsMap);
+  const selectedRoomEntries = useMemo(() => Object.entries(selectedRoomsMap), [selectedRoomsMap]);
   const totalStaysCount = selectedRoomEntries.reduce((acc, [, ranges]) => acc + ranges.length, 0);
   const isValid = (form.clientId || form.clientNom) && selectedRoomEntries.length > 0;
 
@@ -2342,31 +2358,72 @@ function EditReservation({
     if (selectedRoomEntries.length > 0) {
       const existingStays = getReservationStays(r);
       const list: Stay[] = [];
-      let stayCounter = 0;
+      const matchedExistingIds = new Set<string>();
 
       for (const [rId, ranges] of selectedRoomEntries) {
         const ch = rooms.find((c) => c.id === rId);
         const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
         sortedRanges.forEach((range) => {
-          stayCounter++;
+          const rangeStartYMD = toHotelYMD(range.start);
+          const rangeEndYMD = toHotelYMD(range.end);
           const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
-          const existingStay = existingStays.find(
-            (s) => s.chambreId === rId && Math.abs(new Date(s.dateDebut).getTime() - range.start.getTime()) < 86400000
-          ) || existingStays.find((s) => s.chambreId === rId && !list.some((item) => item.id === s.id));
+
+          // E22 : apparier le séjour historique sans écraser son prix, pack ou statut individuel
+          const existingStay =
+            existingStays.find(
+              (s) =>
+                !matchedExistingIds.has(s.id) &&
+                s.chambreId === rId &&
+                toHotelYMD(s.dateDebut) === rangeStartYMD &&
+                toHotelYMD(s.dateFin) === rangeEndYMD
+            ) ||
+            existingStays.find(
+              (s) =>
+                !matchedExistingIds.has(s.id) &&
+                s.chambreId === rId &&
+                toHotelYMD(s.dateDebut) === rangeStartYMD
+            ) ||
+            existingStays.find((s) => !matchedExistingIds.has(s.id) && s.chambreId === rId);
+
+          if (existingStay) {
+            matchedExistingIds.add(existingStay.id);
+          }
+
+          let stayId = existingStay?.id;
+          if (!stayId) {
+            const stableKey = `${rId}|${rangeStartYMD}|${rangeEndYMD}`;
+            let cached = generatedStayIdsRef.current.get(stableKey);
+            if (!cached) {
+              cached = generateUniqueStayId();
+              generatedStayIdsRef.current.set(stableKey, cached);
+            }
+            stayId = cached;
+          }
+
+          const preservedStatut =
+            existingStay?.statut === "annulee" || existingStay?.statut === "no_show"
+              ? existingStay.statut
+              : form.statut !== r.statut
+                ? form.statut
+                : existingStay?.statut || form.statut;
+
+          const historicalTarif = applyCatalogTarif
+            ? ch?.tarif_base || 0
+            : existingStay?.tarifBase ?? ch?.tarif_base ?? 0;
 
           list.push({
-            id: existingStay?.id || `${r.id}_s${stayCounter}`,
+            id: stayId,
             chambreId: rId,
             dateDebut: toHotelStorageISO(range.start),
             dateFin: toHotelStorageISO(range.end),
             nuits: nights,
-            statut: form.statut,
-            nbPersonnes: form.nbPersonnes,
-            tarifBase: ch?.tarif_base || 0,
-            packId: selectedPack?.id,
-            packNom: selectedPack?.nom,
-            packPrix: selectedPack?.prix,
-            packTypeCalcul: selectedPack?.typeCalcul,
+            statut: preservedStatut,
+            nbPersonnes: existingStay ? (form.nbPersonnes !== r.nbPersonnes ? form.nbPersonnes : existingStay.nbPersonnes ?? form.nbPersonnes) : form.nbPersonnes,
+            tarifBase: historicalTarif,
+            packId: packOverridden ? selectedPack?.id : existingStay ? existingStay.packId : selectedPack?.id,
+            packNom: packOverridden ? selectedPack?.nom : existingStay ? existingStay.packNom : selectedPack?.nom,
+            packPrix: packOverridden ? selectedPack?.prix : existingStay ? existingStay.packPrix : selectedPack?.prix,
+            packTypeCalcul: packOverridden ? selectedPack?.typeCalcul : existingStay ? existingStay.packTypeCalcul : selectedPack?.typeCalcul,
             invoiceId: existingStay?.invoiceId,
           });
         });
@@ -2375,7 +2432,7 @@ function EditReservation({
     }
     if (r.stays && r.stays.length > 0) return r.stays;
     return getReservationStays(r);
-  }, [r, selectedRoomEntries, form.statut, form.nbPersonnes, rooms, selectedPack]);
+  }, [r, selectedRoomEntries, form.statut, form.nbPersonnes, rooms, selectedPack, applyCatalogTarif, packOverridden]);
 
   async function handleSave() {
     if (selectedRoomEntries.length === 0) {
@@ -2430,13 +2487,18 @@ function EditReservation({
       const ch = rooms.find((c) => c.id === rId);
       const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
       for (const range of sortedRanges) {
+        const startYMD = toHotelYMD(range.start);
+        const endYMD = toHotelYMD(range.end);
         const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
+        const matchedStay = allReservationStays.find(
+          (s) => s.chambreId === rId && toHotelYMD(s.dateDebut) === startYMD && toHotelYMD(s.dateFin) === endYMD
+        );
         details.push({
           chambreId: rId,
           dateDebut: toHotelStorageISO(range.start),
           dateFin: toHotelStorageISO(range.end),
           nuits: nights,
-          tarifBase: ch?.tarif_base || 0,
+          tarifBase: matchedStay?.tarifBase ?? ch?.tarif_base ?? 0,
         });
 
         if (!globalStart || range.start < globalStart) globalStart = range.start;
@@ -2467,23 +2529,49 @@ function EditReservation({
     });
   }
 
+  const editBillingMode = config?.policies?.billingMode ?? "per_stay";
+
   const linkedInvoices = useMemo(() => {
     return (factures || []).filter(
       (f) =>
         (f.reservationId === r.id ||
           f.reservationIds?.includes(r.id) ||
-          allReservationStays.some((s) => s.invoiceId === f.id && (f.reservationId === r.id || !f.reservationId))) &&
+          (!f.reservationId && (!f.reservationIds || f.reservationIds.length === 0) && allReservationStays.some((s) => s.invoiceId === f.id))) &&
         f.source === "Hebergement"
     );
   }, [factures, r.id, allReservationStays]);
 
-  const [selectedStayIdsForBilling, setSelectedStayIdsForBilling] = useState<string[]>(() => {
-    return allReservationStays.map((s) => s.id);
-  });
+  const uninvoicedStayIds = useMemo(() => {
+    return allReservationStays
+      .filter(
+        (s) =>
+          s.statut !== "annulee" &&
+          s.statut !== "no_show" &&
+          !getStayOfficialInvoice(r, s.id, factures || [])
+      )
+      .map((s) => s.id);
+  }, [allReservationStays, r, factures]);
+
+  const seenStayIdsRef = useRef<Set<string>>(new Set(allReservationStays.map((s) => s.id)));
+  const [selectedStayIdsForBilling, setSelectedStayIdsForBilling] = useState<string[]>(() => uninvoicedStayIds);
 
   useEffect(() => {
-    setSelectedStayIdsForBilling(allReservationStays.map((s) => s.id));
-  }, [allReservationStays]);
+    const validSet = new Set(uninvoicedStayIds);
+    const newlyAdded = uninvoicedStayIds.filter((id) => !seenStayIdsRef.current.has(id));
+    seenStayIdsRef.current = new Set(allReservationStays.map((s) => s.id));
+
+    setSelectedStayIdsForBilling((prev) => {
+      const retained = prev.filter((id) => validSet.has(id));
+      const merged = [...retained];
+      for (const id of newlyAdded) {
+        if (!merged.includes(id)) merged.push(id);
+      }
+      if (merged.length === prev.length && merged.every((id, idx) => id === prev[idx])) {
+        return prev;
+      }
+      return merged;
+    });
+  }, [uninvoicedStayIds, allReservationStays]);
 
   return (
     <Stack spacing={2} sx={{ mt: 1 }}>
@@ -2766,7 +2854,10 @@ function EditReservation({
               size="small"
               fullWidth
               value={selectedPackId}
-              onChange={(e) => setSelectedPackId(e.target.value)}
+              onChange={(e) => {
+                setSelectedPackId(e.target.value);
+                setPackOverridden(true);
+              }}
             >
               {availablePacks.map((p) => (
                 <MenuItem key={p.id} value={p.id}>
@@ -2950,14 +3041,20 @@ function EditReservation({
             let maxNights = 1;
             let totalRoomNights = 0;
 
-            // Aplatir toutes les plages en items affichables
+            // Aplatir toutes les plages en items affichables (en préservant le tarif historique du séjour — E22)
             const roomItems: { id: string; rangeIdx: number; numero: string; categorie: string; start: Date; end: Date; nights: number; cost: number }[] = [];
             for (const [rId, ranges] of selectedRoomEntries) {
               const ch = rooms.find((c) => c.id === rId);
               const sortedRanges = [...ranges].sort((a, b) => a.start.getTime() - b.start.getTime());
               sortedRanges.forEach((range, idx) => {
+                const startYMD = toHotelYMD(range.start);
+                const endYMD = toHotelYMD(range.end);
+                const matchedStay = allReservationStays.find(
+                  (s) => s.chambreId === rId && toHotelYMD(s.dateDebut) === startYMD && toHotelYMD(s.dateFin) === endYMD
+                );
                 const nights = Math.max(1, eachDayOfInterval({ start: range.start, end: addDays(range.end, -1) }).length);
-                const cost = (ch?.tarif_base || 0) * nights;
+                const effectiveTarif = matchedStay?.tarifBase ?? ch?.tarif_base ?? 0;
+                const cost = effectiveTarif * nights;
                 roomsTotal += cost;
                 totalRoomNights += nights;
                 if (nights > maxNights) maxNights = nights;
@@ -2985,15 +3082,17 @@ function EditReservation({
               }
             }
 
-            // Taxes & Vignettes
+            // Taxes & Vignettes (T01 : fixe per_reservation = 1 fois, fixe per_stay = par séjour actif)
             const activeTaxesEdit = (config?.hebergementTaxes && config.hebergementTaxes.length > 0)
               ? config.hebergementTaxes.filter((t) => t.actif)
               : DEFAULT_HEBERGEMENT_TAXES;
 
+            const staysCountForTaxes = Math.max(1, roomItems.length);
             const taxItemsEdit = activeTaxesEdit.map((t) => {
               let qte = 1;
-              if (t.typeCalcul === "fixe") qte = 1;
-              else if (t.typeCalcul === "par_nuitee") qte = maxNights;
+              if (t.typeCalcul === "fixe") {
+                qte = (t.scope ?? "per_reservation") === "per_stay" ? staysCountForTaxes : 1;
+              } else if (t.typeCalcul === "par_nuitee") qte = maxNights;
               else if (t.typeCalcul === "par_chambre_nuitee") qte = totalRoomNights;
               else if (t.typeCalcul === "par_personne_nuitee") qte = maxNights * (form.nbPersonnes || 1);
               const cost = t.montant * qte;
@@ -3005,9 +3104,21 @@ function EditReservation({
 
             return (
               <Stack spacing={0.8}>
+              <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
                 <Typography variant="body2" fontWeight={700} color="#166534">
                   Détail des hébergements
                 </Typography>
+                {!isOtherStaffReservation && (
+                  <Button
+                    size="small"
+                    variant={applyCatalogTarif ? "contained" : "outlined"}
+                    onClick={() => setApplyCatalogTarif((v) => !v)}
+                    sx={{ textTransform: "none", fontSize: "0.7rem", py: 0.2, px: 1 }}
+                  >
+                    {applyCatalogTarif ? "Tarif catalogue appliqué" : "Appliquer le tarif catalogue"}
+                  </Button>
+                )}
+              </Stack>
                 <Divider sx={{ my: 0.3, borderColor: "#bbf7d0" }} />
                 {roomItems.map((item) => {
                   const totalRangesForRoom = selectedRoomsMap[item.id]?.length ?? 1;
@@ -3218,44 +3329,41 @@ function EditReservation({
 
       {/* Raccourci vers conversion de la Proforma existante et émission dynamique */}
       {(() => {
-        const targetStays =
-          allReservationStays.length > 1
-            ? allReservationStays.filter((s) => selectedStayIdsForBilling.includes(s.id))
-            : allReservationStays;
+        const resWithDraftStays: Reservation = {
+          ...r,
+          stays: allReservationStays,
+        };
+        const allStaysFactures = factures || [];
+
+        const isStayBilledByFacture = (stayId: string) =>
+          getStayOfficialInvoice(resWithDraftStays, stayId, allStaysFactures);
+
+        const isStayBilledByProforma = (stayId: string) =>
+          getStayActiveProforma(resWithDraftStays, stayId, allStaysFactures);
+
+        const uninvoicedTargetStays = allReservationStays.filter(
+          (s) =>
+            s.statut !== "annulee" &&
+            s.statut !== "no_show" &&
+            !isStayBilledByFacture(s.id) &&
+            (allReservationStays.length <= 1 || selectedStayIdsForBilling.includes(s.id))
+        );
 
         const existingProforma = linkedInvoices.find(
           (inv) => isProformaDocument(inv) && inv.statut !== "annulee"
         );
-        const existingFacture = linkedInvoices.find(
-          (inv) => !isProformaDocument(inv) && inv.statut !== "annulee"
+        const allTargetedAlreadyHaveFacture = hasDefinitiveInvoice(
+          resWithDraftStays,
+          allStaysFactures,
+          editBillingMode
         );
-
-        // Vérification précise par séjour pour éviter les doublons
-        const isStayBilledByFacture = (stayId: string) => {
-          return linkedInvoices.some(
-            (inv) =>
-              !isProformaDocument(inv) &&
-              inv.statut !== "annulee" &&
-              (inv.stayIds?.includes(stayId) ||
-                (!inv.stayIds?.length && (inv.reservationId === r.id || inv.reservationIds?.includes(r.id))))
-          );
-        };
-
-        const isStayBilledByProforma = (stayId: string) => {
-          return linkedInvoices.some(
-            (inv) =>
-              isProformaDocument(inv) &&
-              inv.statut !== "annulee" &&
-              (inv.stayIds?.includes(stayId) ||
-                (!inv.stayIds?.length && (inv.reservationId === r.id || inv.reservationIds?.includes(r.id))))
-          );
-        };
-
-        const allTargetedAlreadyHaveFacture =
-          targetStays.length > 0 && targetStays.every((s) => isStayBilledByFacture(s.id));
+        const existingFacture = allTargetedAlreadyHaveFacture
+          ? linkedInvoices.find((inv) => isOfficialInvoice(inv))
+          : undefined;
 
         const allTargetedAlreadyHaveProforma =
-          targetStays.length > 0 && targetStays.every((s) => isStayBilledByProforma(s.id));
+          uninvoicedTargetStays.length > 0 &&
+          uninvoicedTargetStays.every((s) => Boolean(isStayBilledByProforma(s.id)));
 
         const isAnnulee = form.statut === "annulee";
         const isEnAttente = form.statut === "en_attente";
@@ -3276,9 +3384,9 @@ function EditReservation({
         } else if (isEnAttente) {
           disabledFacture = true;
           factureReason = "Réservation en attente : passez le statut en 'Confirmée' pour facturer en définitif";
-        } else if (allReservationStays.length > 1 && selectedStayIdsForBilling.length === 0) {
+        } else if (allReservationStays.length > 1 && uninvoicedTargetStays.length === 0) {
           disabledFacture = true;
-          factureReason = "Sélectionnez au moins un séjour";
+          factureReason = "Sélectionnez au moins un séjour non facturé";
         } else if (generateInvoiceMutation.isPending) {
           disabledFacture = true;
         }
@@ -3295,7 +3403,10 @@ function EditReservation({
           proformaReason = existingFacture
             ? `Facture ${existingFacture.numero} déjà émise`
             : "Séjours déjà facturés";
-        } else if (existingProforma || allTargetedAlreadyHaveProforma) {
+        } else if (
+          (allReservationStays.length <= 1 && existingProforma) ||
+          allTargetedAlreadyHaveProforma
+        ) {
           disabledProforma = true;
           proformaReason = existingProforma
             ? `Proforma ${existingProforma.numero} déjà existante`
@@ -3303,16 +3414,15 @@ function EditReservation({
         } else if (isConfirmeeOuPlus) {
           disabledProforma = true;
           proformaReason = "Réservation confirmée : émettez directement la facture définitive";
-        } else if (allReservationStays.length > 1 && selectedStayIdsForBilling.length === 0) {
+        } else if (allReservationStays.length > 1 && uninvoicedTargetStays.length === 0) {
           disabledProforma = true;
-          proformaReason = "Sélectionnez au moins un séjour";
+          proformaReason = "Sélectionnez au moins un séjour non facturé";
         } else if (generateInvoiceMutation.isPending) {
           disabledProforma = true;
         }
 
-        // Déterminer s'il reste des séjours à facturer pour afficher la sélection multi-séjours
+        // Afficher la sélection multi-séjours tant que des séjours restent facturables en mode multi-chambres
         const shouldShowStaySelection =
-          !existingFacture &&
           !allTargetedAlreadyHaveFacture &&
           !isAnnulee &&
           allReservationStays.length > 1;
@@ -3458,8 +3568,9 @@ function EditReservation({
                   {allReservationStays.map((st) => {
                     const ch = rooms.find((c) => c.id === st.chambreId);
                     const isSelected = selectedStayIdsForBilling.includes(st.id);
-                    const isAlreadyBilledFacture = isStayBilledByFacture(st.id);
-                    const isAlreadyBilledProforma = isStayBilledByProforma(st.id);
+                    const billedFacture = isStayBilledByFacture(st.id);
+                    const isAlreadyInvoiced = Boolean(billedFacture);
+                    const isAlreadyBilledProforma = Boolean(isStayBilledByProforma(st.id));
 
                     return (
                       <FormControlLabel
@@ -3467,10 +3578,14 @@ function EditReservation({
                         control={
                           <Checkbox
                             size="small"
-                            checked={isSelected}
+                            disabled={isAlreadyInvoiced}
+                            checked={isAlreadyInvoiced ? false : isSelected}
                             onChange={(e) => {
+                              if (isAlreadyInvoiced) return;
                               if (e.target.checked) {
-                                setSelectedStayIdsForBilling((prev) => [...prev, st.id]);
+                                setSelectedStayIdsForBilling((prev) =>
+                                  prev.includes(st.id) ? prev : [...prev, st.id]
+                                );
                               } else {
                                 setSelectedStayIdsForBilling((prev) => prev.filter((id) => id !== st.id));
                               }
@@ -3478,12 +3593,17 @@ function EditReservation({
                           />
                         }
                         label={
-                          <Box sx={{ fontSize: "0.8rem" }}>
+                          <Box sx={{ fontSize: "0.8rem", opacity: isAlreadyInvoiced ? 0.75 : 1 }}>
                             <strong>Chambre {ch?.numero || st.chambreId}</strong> — Du{" "}
                             {formatHotelDate(st.dateDebut)} au{" "}
                             {formatHotelDate(st.dateFin)}
-                            {isAlreadyBilledFacture ? (
-                              <Chip size="small" color="success" label="Facturé (Définitif)" sx={{ ml: 1, height: 18, fontSize: "0.65rem" }} />
+                            {billedFacture ? (
+                              <Chip
+                                size="small"
+                                color="success"
+                                label={`Facturé (N° ${billedFacture.numero})`}
+                                sx={{ ml: 1, height: 18, fontSize: "0.65rem" }}
+                              />
                             ) : isAlreadyBilledProforma ? (
                               <Chip size="small" color="warning" label="Proforma émise" sx={{ ml: 1, height: 18, fontSize: "0.65rem" }} />
                             ) : null}
@@ -3679,10 +3799,25 @@ function EditReservation({
       packTypeCalcul: selectedPack?.typeCalcul || r.packTypeCalcul,
     };
 
+    const uninvoicedSelectedIds = selectedStayIdsForBilling.filter(
+      (id) => !getStayOfficialInvoice(currentRes, id, factures || [])
+    );
+
+    if (allReservationStays.length > 1 && uninvoicedSelectedIds.length === 0) {
+      alert("Tous les séjours sélectionnés sont déjà facturés.");
+      return;
+    }
+
+    if (
+      allReservationStays.length <= 1 &&
+      hasDefinitiveInvoice(currentRes, factures || [], editBillingMode)
+    ) {
+      alert("Ce séjour est déjà couvert par une facture définitive.");
+      return;
+    }
+
     const targetStayIds =
-      allReservationStays.length > 1 && selectedStayIdsForBilling.length > 0
-        ? selectedStayIdsForBilling
-        : undefined;
+      allReservationStays.length > 1 ? uninvoicedSelectedIds : undefined;
 
     generateInvoiceMutation.mutate(
       {

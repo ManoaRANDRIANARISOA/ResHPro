@@ -295,6 +295,13 @@ export interface Evenement {
   type?: string;
 }
 
+export function generateUniqueStayId(): string {
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `stay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 /**
  * Retourne la liste des séjours d'une réservation avec repli transparent pour les réservations historiques
  */
@@ -382,43 +389,136 @@ export function isOfficialInvoice(f?: Pick<Facture, "typeDocument" | "numero" | 
 }
 
 /**
- * Vérifie si une réservation possède déjà une facture définitive officielle active (non annulée et non proforma).
- * Règle d'or métier : 1 réservation = 1 seule facture définitive active.
+ * Vérifie l'appartenance stricte d'une facture ou proforma à une réservation parente.
+ * Ne se base JAMAIS uniquement sur stayIds pour éviter les collisions inter-dossiers (ex: "stay_1").
  */
-export function hasDefinitiveInvoice(reservation: Reservation, factures: Facture[]): boolean {
-  if (!reservation || !factures || factures.length === 0) return false;
-  return factures.some((f) => {
-    if (!isOfficialInvoice(f)) return false;
-    if (f.reservationId === reservation.id) return true;
-    if (f.reservationIds && f.reservationIds.includes(reservation.id)) return true;
-    if ((reservation.stays || []).some((s: any) => s.invoiceId === f.id)) return true;
-    if (f.stayIds && (reservation.stays || []).some((s: any) => f.stayIds?.includes(s.id))) return true;
-    return false;
-  });
+export function doesInvoiceBelongToReservation(
+  f: Pick<Facture, "id" | "reservationId" | "reservationIds"> | null | undefined,
+  reservation: Pick<Reservation, "id" | "stays"> | null | undefined
+): boolean {
+  if (!f || !reservation) return false;
+  if (f.reservationId === reservation.id) return true;
+  if (Array.isArray(f.reservationIds) && f.reservationIds.includes(reservation.id)) return true;
+
+  // Rétrocompatibilité legacy : document sans reservationId ni reservationIds lié par stay.invoiceId
+  const hasExplicitParent = Boolean(f.reservationId) || Boolean(f.reservationIds && f.reservationIds.length > 0);
+  if (!hasExplicitParent && (reservation.stays || []).some((s) => s.invoiceId === f.id)) {
+    return true;
+  }
+  return false;
+}
+
+function doesInvoiceCoverStay(f: Facture, stay: Stay): boolean {
+  if (Array.isArray(f.stayIds) && f.stayIds.length > 0) {
+    return f.stayIds.includes(stay.id);
+  }
+  if (stay.invoiceId === f.id) return true;
+  // Document legacy global (sans stayIds renseigné) : couvre tous les séjours de la réservation parente
+  return !f.stayIds || f.stayIds.length === 0;
 }
 
 /**
- * Récupère le devis / proforma actif lié à une réservation (s'il en existe un).
+ * Retourne la facture officielle active couvrant un séjour précis au sein de sa réservation parente.
+ */
+export function getStayOfficialInvoice(
+  reservation: Reservation,
+  stayId: string,
+  factures: Facture[]
+): Facture | undefined {
+  if (!reservation || !stayId || !factures || factures.length === 0) return undefined;
+  const stays = getReservationStays(reservation);
+  const stay = stays.find((s) => s.id === stayId);
+  if (!stay) return undefined;
+
+  return factures.find(
+    (f) =>
+      isOfficialInvoice(f) &&
+      doesInvoiceBelongToReservation(f, reservation) &&
+      doesInvoiceCoverStay(f, stay)
+  );
+}
+
+/**
+ * Retourne la proforma / devis actif couvrant un séjour précis au sein de sa réservation parente.
+ */
+export function getStayActiveProforma(
+  reservation: Reservation,
+  stayId: string,
+  factures: Facture[]
+): Facture | undefined {
+  if (!reservation || !stayId || !factures || factures.length === 0) return undefined;
+  const stays = getReservationStays(reservation);
+  const stay = stays.find((s) => s.id === stayId);
+  if (!stay) return undefined;
+
+  return factures.find(
+    (f) =>
+      isProformaDocument(f) &&
+      f.statut !== "annulee" &&
+      doesInvoiceBelongToReservation(f, reservation) &&
+      doesInvoiceCoverStay(f, stay)
+  );
+}
+
+/**
+ * Vérifie si une réservation est couverte par au moins une facture officielle active :
+ * - "per_reservation" : true dès qu'une facture officielle active appartient au dossier
+ * - "per_stay" (défaut Oka Lodge) : true uniquement si tous les séjours actifs (non annulés / no_show) sont facturés
+ */
+export function hasDefinitiveInvoice(
+  reservation: Reservation,
+  factures: Facture[],
+  billingMode: "per_stay" | "per_reservation" = "per_stay"
+): boolean {
+  if (!reservation || !factures || factures.length === 0) return false;
+  const linkedOfficial = factures.filter(
+    (f) => isOfficialInvoice(f) && doesInvoiceBelongToReservation(f, reservation)
+  );
+  if (linkedOfficial.length === 0) return false;
+
+  if (billingMode === "per_reservation") {
+    return true;
+  }
+
+  const activeStays = getReservationStays(reservation).filter(
+    (s) => s.statut !== "annulee" && s.statut !== "no_show"
+  );
+  if (activeStays.length === 0) return false;
+
+  return activeStays.every((s) => Boolean(getStayOfficialInvoice(reservation, s.id, linkedOfficial)));
+}
+
+/**
+ * Récupère le devis / proforma actif lié à une réservation (appartenance parente stricte exigée).
  */
 export function getActiveProforma(reservation: Reservation, factures: Facture[]): Facture | undefined {
   if (!reservation || !factures || factures.length === 0) return undefined;
+  const stays = getReservationStays(reservation);
   return factures.find((f) => {
     if (!isProformaDocument(f) || f.statut === "annulee") return false;
-    if (f.reservationId === reservation.id) return true;
-    if (f.reservationIds && f.reservationIds.includes(reservation.id)) return true;
-    if ((reservation.stays || []).some((s: any) => s.invoiceId === f.id)) return true;
-    if (f.stayIds && (reservation.stays || []).some((s: any) => f.stayIds?.includes(s.id))) return true;
-    return false;
+    if (!doesInvoiceBelongToReservation(f, reservation)) return false;
+    if (f.stayIds && f.stayIds.length > 0) {
+      return stays.some((s) => f.stayIds?.includes(s.id));
+    }
+    return true;
   });
 }
 
 /**
- * Détermine si une réservation est en attente de facturation définitive (séjour non annulé, sans facture officielle).
+ * Détermine si une réservation est en attente de facturation définitive (séjour actif sans facture officielle).
  */
-export function isReservationUninvoiced(reservation: Reservation, factures: Facture[]): boolean {
+export function isReservationUninvoiced(
+  reservation: Reservation,
+  factures: Facture[],
+  billingMode: "per_stay" | "per_reservation" = "per_stay"
+): boolean {
   if (!reservation) return false;
   if (reservation.statut === "annulee" || reservation.statut === "no_show") return false;
-  return !hasDefinitiveInvoice(reservation, factures);
+  const activeStays = getReservationStays(reservation).filter(
+    (s) => s.statut !== "annulee" && s.statut !== "no_show"
+  );
+  if (activeStays.length === 0) return false;
+  return !hasDefinitiveInvoice(reservation, factures, billingMode);
 }
 
 // Demo API response used by the starter endpoints

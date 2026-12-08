@@ -1,11 +1,18 @@
 import { describe, it, expect } from "vitest";
 import {
+  findSupersedingOfficialInvoice,
   getReservationRoomInterval,
   isRoomReservedDuring,
   reservationHasRoom,
 } from "./reservations";
-import type { Reservation } from "@shared/api";
-import { getReservationStays, isOfficialInvoice, isProformaDocument } from "@shared/api";
+import type { Reservation, Facture } from "@shared/api";
+import {
+  doesInvoiceBelongToReservation,
+  getReservationStays,
+  isOfficialInvoice,
+  isProformaDocument,
+} from "@shared/api";
+import { calculateHebergementInvoiceLines } from "@shared/domain/hebergementBilling";
 import { addDays } from "date-fns";
 
 describe("Reservation Interval & Overlap Logic", () => {
@@ -134,37 +141,35 @@ describe("Hebergement Taxes & Vignettes Defaults and Calculation", () => {
     expect(vt?.actif).toBe(true);
   });
 
-  it("calculates expected tax amounts for 1 night and multi-night stays", () => {
-    const calculateTaxes = (taxes: HebergementTaxe[], nights: number, rooms: number, persons: number) => {
-      return taxes
-        .filter((t) => t.actif)
-        .map((t) => {
-          let qte = 1;
-          if (t.typeCalcul === "fixe") qte = 1;
-          else if (t.typeCalcul === "par_nuitee") qte = nights;
-          else if (t.typeCalcul === "par_chambre_nuitee") qte = nights * rooms;
-          else if (t.typeCalcul === "par_personne_nuitee") qte = nights * persons;
-          return { nom: t.nom, qte, montant: t.montant * qte };
-        });
+  it("calculates expected tax amounts via calculateHebergementInvoiceLines for 1 night and multi-night multi-stay", () => {
+    const roomsMap = {
+      "ch-1": { id: "ch-1", numero: "101", categorie: "Standard", capacite: 2, tarif_base: 100000, statut: "libre" as const },
+      "ch-2": { id: "ch-2", numero: "102", categorie: "Standard", capacite: 2, tarif_base: 100000, statut: "libre" as const },
     };
 
-    // 1 night stay: 1 room, 2 persons
-    const result1Night = calculateTaxes(DEFAULT_HEBERGEMENT_TAXES, 1, 1, 2);
-    expect(result1Night).toEqual([
+    const result1Night = calculateHebergementInvoiceLines(
+      [{ id: "s1", chambreId: "ch-1", dateDebut: "2026-09-02", dateFin: "2026-09-03", tarifBase: 100000 }],
+      roomsMap,
+      DEFAULT_HEBERGEMENT_TAXES,
+      { nbPersonnes: 2 }
+    );
+    expect(result1Night.taxLines.map((l) => ({ nom: l.description, qte: l.qte, montant: l.qte * l.pu }))).toEqual([
+      { nom: "Vignette Touristique (1 nuit)", qte: 1, montant: 5000 },
       { nom: "Taxe Communale", qte: 1, montant: 4000 },
-      { nom: "Vignette Touristique", qte: 1, montant: 5000 },
     ]);
-    const total1Night = result1Night.reduce((s, t) => s + t.montant, 0);
-    expect(total1Night).toBe(9000);
+    expect(result1Night.taxesTotal).toBe(9000);
 
-    // 3 nights stay: 2 rooms, 4 persons
-    const result3Nights = calculateTaxes(DEFAULT_HEBERGEMENT_TAXES, 3, 2, 4);
-    expect(result3Nights).toEqual([
-      { nom: "Taxe Communale", qte: 1, montant: 4000 },
-      { nom: "Vignette Touristique", qte: 3, montant: 15000 },
-    ]);
-    const total3Nights = result3Nights.reduce((s, t) => s + t.montant, 0);
-    expect(total3Nights).toBe(19000);
+    // 3 nights across 2 rooms: Taxe Communale (fixe per_reservation) applied ONLY ONCE (T01)
+    const result2Rooms3Nights = calculateHebergementInvoiceLines(
+      [
+        { id: "s1", chambreId: "ch-1", dateDebut: "2026-09-02", dateFin: "2026-09-05", tarifBase: 100000 },
+        { id: "s2", chambreId: "ch-2", dateDebut: "2026-09-02", dateFin: "2026-09-05", tarifBase: 100000 },
+      ],
+      roomsMap,
+      DEFAULT_HEBERGEMENT_TAXES,
+      { nbPersonnes: 4 }
+    );
+    expect(result2Rooms3Nights.taxesTotal).toBe(4000 + 2 * (3 * 5000));
   });
 });
 
@@ -302,36 +307,68 @@ describe("Multi-Stays Non-Contiguous Intervals & Proforma Logic", () => {
     expect(isProformaDocument({} as any)).toBe(false);
   });
 
-  it("strictly isolates linked invoices to their own reservation even if stayIds overlap", () => {
+  it("strictly isolates linked invoices to their own reservation via doesInvoiceBelongToReservation even if stayIds overlap", () => {
     const resA: Reservation = { id: "res-A", type: "hebergement", dateDebut: "2026-10-01", dateFin: "2026-10-02", chambreId: "c1", stays: [{ id: "stay_1", chambreId: "c1", dateDebut: "2026-10-01", dateFin: "2026-10-02", nuits: 1 }] } as any;
     const resB: Reservation = { id: "res-B", type: "hebergement", dateDebut: "2026-10-05", dateFin: "2026-10-06", chambreId: "c2", stays: [{ id: "stay_1", chambreId: "c2", dateDebut: "2026-10-05", dateFin: "2026-10-06", nuits: 1 }] } as any;
 
-    const invoiceForResA = { id: "inv-A", reservationId: "res-A", stayIds: ["stay_1"], source: "Hebergement" };
-    const invoiceForResB = { id: "inv-B", reservationId: "res-B", stayIds: ["stay_1"], source: "Hebergement" };
+    const invoiceForResA: Facture = { id: "inv-A", numero: "OKA-1", date: "2026-10-01", reservationId: "res-A", stayIds: ["stay_1"], clientNom: "A", source: "Hebergement", lignes: [], totalTTC: 1000, statut: "emise" };
+    const invoiceForResB: Facture = { id: "inv-B", numero: "OKA-2", date: "2026-10-05", reservationId: "res-B", stayIds: ["stay_1"], clientNom: "B", source: "Hebergement", lignes: [], totalTTC: 1000, statut: "emise" };
 
     const allFactures = [invoiceForResA, invoiceForResB];
 
-    // Filter for Res A:
-    const linkedForA = allFactures.filter(
-      (f) =>
-        (f.reservationId === resA.id ||
-          (resA.stays || []).some((s) => s.invoiceId === f.id && (f.reservationId === resA.id || !f.reservationId))) &&
-        f.source === "Hebergement"
-    );
-
+    const linkedForA = allFactures.filter((f) => doesInvoiceBelongToReservation(f, resA));
     expect(linkedForA).toHaveLength(1);
     expect(linkedForA[0].id).toBe("inv-A");
 
-    // Filter for Res B:
-    const linkedForB = allFactures.filter(
-      (f) =>
-        (f.reservationId === resB.id ||
-          (resB.stays || []).some((s) => s.invoiceId === f.id && (f.reservationId === resB.id || !f.reservationId))) &&
-        f.source === "Hebergement"
-    );
-
+    const linkedForB = allFactures.filter((f) => doesInvoiceBelongToReservation(f, resB));
     expect(linkedForB).toHaveLength(1);
     expect(linkedForB[0].id).toBe("inv-B");
+  });
+
+  it("n'annule pas la proforma du Séjour 2 quand seul le Séjour 1 possède une facture officielle (reservations.ts:659)", () => {
+    const officialStay1: Facture = {
+      id: "fac-s1",
+      numero: "OKA-2026-0100",
+      typeDocument: "facture",
+      date: "2026-11-01",
+      reservationId: "res-multi",
+      stayIds: ["stay-1"],
+      clientNom: "Client",
+      source: "Hebergement",
+      lignes: [],
+      totalTTC: 100000,
+      statut: "emise",
+    };
+    const proformaStay1: Facture = {
+      id: "pro-s1",
+      numero: "PRO-2026-0098",
+      typeDocument: "proforma",
+      date: "2026-10-30",
+      reservationId: "res-multi",
+      stayIds: ["stay-1"],
+      clientNom: "Client",
+      source: "Hebergement",
+      lignes: [],
+      totalTTC: 100000,
+      statut: "emise",
+    };
+    const proformaStay2: Facture = {
+      id: "pro-s2",
+      numero: "PRO-2026-0099",
+      typeDocument: "proforma",
+      date: "2026-10-30",
+      reservationId: "res-multi",
+      stayIds: ["stay-2"],
+      clientNom: "Client",
+      source: "Hebergement",
+      lignes: [],
+      totalTTC: 150000,
+      statut: "emise",
+    };
+
+    expect(findSupersedingOfficialInvoice(proformaStay1, [officialStay1, proformaStay1, proformaStay2])?.id).toBe("fac-s1");
+    expect(findSupersedingOfficialInvoice(proformaStay2, [officialStay1, proformaStay1, proformaStay2])).toBeUndefined();
+    expect(isOfficialInvoice(officialStay1)).toBe(true);
   });
 });
 

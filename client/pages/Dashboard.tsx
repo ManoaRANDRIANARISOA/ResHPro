@@ -29,6 +29,8 @@ import {
 import { useTenant } from "@/contexts/TenantContext";
 import {
   addDays,
+  addMonths,
+  subMonths,
   format,
   getISOWeek,
   startOfWeek,
@@ -504,7 +506,7 @@ export default function Dashboard() {
                   onClick={() =>
                     setRoomDateRef((d) =>
                       roomView === "month"
-                        ? addDays(d, -30)
+                        ? subMonths(d, 1)
                         : roomView === "week"
                           ? addDays(d, -7)
                           : addDays(d, -1)
@@ -517,7 +519,7 @@ export default function Dashboard() {
                   onClick={() =>
                     setRoomDateRef((d) =>
                       roomView === "month"
-                        ? addDays(d, 30)
+                        ? addMonths(d, 1)
                         : roomView === "week"
                           ? addDays(d, 7)
                           : addDays(d, 1)
