@@ -9,6 +9,8 @@ import {
   CotisationItem,
 } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import {
   fetchCollection,
   createDoc,
@@ -20,11 +22,26 @@ import { where, QueryConstraint } from "firebase/firestore";
 import { addDays, format, parseISO, startOfWeek } from "date-fns";
 
 export const rhKeys = {
-  employes: ["rh", "employes"] as const,
-  shifts: (filters?: any) => ["rh", "shifts", filters] as const,
-  pointages: (mois?: string) => ["rh", "pointages", mois] as const,
-  avances: (mois?: string) => ["rh", "avances", mois] as const,
-  bulletins: (mois?: string) => ["rh", "bulletins", mois] as const,
+  root: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "rh"),
+  employes: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "rh", "employes"),
+  shiftsPrefix: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "rh", "shifts"),
+  shifts: (tenantId?: string | null, uid?: string | null, filters?: any) =>
+    tenantKey(tenantId, uid, "rh", "shifts", filters),
+  pointagesPrefix: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "rh", "pointages"),
+  pointages: (tenantId?: string | null, uid?: string | null, mois?: string) =>
+    tenantKey(tenantId, uid, "rh", "pointages", mois),
+  avancesPrefix: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "rh", "avances"),
+  avances: (tenantId?: string | null, uid?: string | null, mois?: string) =>
+    tenantKey(tenantId, uid, "rh", "avances", mois),
+  bulletinsPrefix: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "rh", "bulletins"),
+  bulletins: (tenantId?: string | null, uid?: string | null, mois?: string) =>
+    tenantKey(tenantId, uid, "rh", "bulletins", mois),
 };
 
 // ==========================================
@@ -33,8 +50,9 @@ export const rhKeys = {
 
 export function useEmployes() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: rhKeys.employes,
+    queryKey: rhKeys.employes(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       const list = await fetchCollection<Employe>(tenantId, "employes");
@@ -47,13 +65,14 @@ export function useEmployes() {
 export function useCreateEmploye() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<Employe, "id">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return await createDoc<Employe>(tenantId, "employes", payload);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: rhKeys.employes });
+      qc.invalidateQueries({ queryKey: rhKeys.employes(tenantId, user?.uid) });
     },
   });
 }
@@ -61,6 +80,7 @@ export function useCreateEmploye() {
 export function useUpdateEmploye() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id, ...data }: Partial<Employe> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -68,7 +88,7 @@ export function useUpdateEmploye() {
       return { id, ...data };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: rhKeys.employes });
+      qc.invalidateQueries({ queryKey: rhKeys.employes(tenantId, user?.uid) });
     },
   });
 }
@@ -76,6 +96,7 @@ export function useUpdateEmploye() {
 export function useDeleteEmploye() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -83,7 +104,7 @@ export function useDeleteEmploye() {
       return id;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: rhKeys.employes });
+      qc.invalidateQueries({ queryKey: rhKeys.employes(tenantId, user?.uid) });
     },
   });
 }
@@ -99,8 +120,9 @@ export function usePlanningShifts(filters?: {
   employeId?: string;
 }) {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: rhKeys.shifts(filters),
+    queryKey: rhKeys.shifts(tenantId, user?.uid, filters),
     queryFn: async () => {
       if (!tenantId) return [];
       const constraints: QueryConstraint[] = [];
@@ -133,13 +155,14 @@ export function usePlanningShifts(filters?: {
 export function useCreatePlanningShift() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<PlanningShift, "id">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return await createDoc<PlanningShift>(tenantId, "planning_shifts", payload);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "shifts"] });
+      qc.invalidateQueries({ queryKey: rhKeys.shiftsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -147,6 +170,7 @@ export function useCreatePlanningShift() {
 export function useBatchCreatePlanningShifts() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (shifts: Omit<PlanningShift, "id">[]) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -158,7 +182,7 @@ export function useBatchCreatePlanningShifts() {
       return createdList;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "shifts"] });
+      qc.invalidateQueries({ queryKey: rhKeys.shiftsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -166,6 +190,7 @@ export function useBatchCreatePlanningShifts() {
 export function useUpdatePlanningShift() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({
       id,
@@ -176,7 +201,7 @@ export function useUpdatePlanningShift() {
       return { id, ...data };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "shifts"] });
+      qc.invalidateQueries({ queryKey: rhKeys.shiftsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -184,6 +209,7 @@ export function useUpdatePlanningShift() {
 export function useDeletePlanningShift() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -191,7 +217,7 @@ export function useDeletePlanningShift() {
       return id;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "shifts"] });
+      qc.invalidateQueries({ queryKey: rhKeys.shiftsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -199,6 +225,7 @@ export function useDeletePlanningShift() {
 export function useCopyWeekPlanning() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({
       sourceStart,
@@ -245,7 +272,7 @@ export function useCopyWeekPlanning() {
       return newShifts.length;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "shifts"] });
+      qc.invalidateQueries({ queryKey: rhKeys.shiftsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -256,8 +283,9 @@ export function useCopyWeekPlanning() {
 
 export function usePointages(mois?: string) {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: rhKeys.pointages(mois),
+    queryKey: rhKeys.pointages(tenantId, user?.uid, mois),
     queryFn: async () => {
       if (!tenantId) return [];
       const constraints: QueryConstraint[] = [];
@@ -279,6 +307,7 @@ export function usePointages(mois?: string) {
 export function useSavePointage() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (pointage: Partial<PointagePresence> & { employeId: string; date: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -292,7 +321,7 @@ export function useSavePointage() {
       return saved;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "pointages"] });
+      qc.invalidateQueries({ queryKey: rhKeys.pointagesPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -303,8 +332,9 @@ export function useSavePointage() {
 
 export function useAvancesSalaire(mois?: string) {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: rhKeys.avances(mois),
+    queryKey: rhKeys.avances(tenantId, user?.uid, mois),
     queryFn: async () => {
       if (!tenantId) return [];
       const constraints: QueryConstraint[] = [];
@@ -325,13 +355,14 @@ export function useAvancesSalaire(mois?: string) {
 export function useCreateAvanceSalaire() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<AvanceSalaire, "id">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return await createDoc<AvanceSalaire>(tenantId, "avances_salaire", payload);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "avances"] });
+      qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -339,6 +370,7 @@ export function useCreateAvanceSalaire() {
 export function useUpdateAvanceSalaire() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({
       id,
@@ -349,7 +381,7 @@ export function useUpdateAvanceSalaire() {
       return { id, ...data };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "avances"] });
+      qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -357,6 +389,7 @@ export function useUpdateAvanceSalaire() {
 export function useDeleteAvanceSalaire() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -364,7 +397,7 @@ export function useDeleteAvanceSalaire() {
       return id;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "avances"] });
+      qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -375,8 +408,9 @@ export function useDeleteAvanceSalaire() {
 
 export function useBulletinsPaie(mois?: string) {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: rhKeys.bulletins(mois),
+    queryKey: rhKeys.bulletins(tenantId, user?.uid, mois),
     queryFn: async () => {
       if (!tenantId) return [];
       const constraints: QueryConstraint[] = [];
@@ -397,13 +431,14 @@ export function useBulletinsPaie(mois?: string) {
 export function useCreateBulletinPaie() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<BulletinPaie, "id">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return await createDoc<BulletinPaie>(tenantId, "bulletins_paie", payload);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "bulletins"] });
+      qc.invalidateQueries({ queryKey: rhKeys.bulletinsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -411,6 +446,7 @@ export function useCreateBulletinPaie() {
 export function useUpdateBulletinPaie() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({
       id,
@@ -421,7 +457,7 @@ export function useUpdateBulletinPaie() {
       return { id, ...data };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "bulletins"] });
+      qc.invalidateQueries({ queryKey: rhKeys.bulletinsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -429,6 +465,7 @@ export function useUpdateBulletinPaie() {
 export function useDeleteBulletinPaie() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -436,7 +473,7 @@ export function useDeleteBulletinPaie() {
       return id;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "bulletins"] });
+      qc.invalidateQueries({ queryKey: rhKeys.bulletinsPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -447,6 +484,7 @@ export function useDeleteBulletinPaie() {
 export function useGenerateBulletinsBatch() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({
       periode, // YYYY-MM
@@ -639,8 +677,8 @@ export function useGenerateBulletinsBatch() {
       return generatedList;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh", "bulletins"] });
-      qc.invalidateQueries({ queryKey: ["rh", "avances"] });
+      qc.invalidateQueries({ queryKey: rhKeys.bulletinsPrefix(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
   });
 }
@@ -817,6 +855,7 @@ const DEFAULT_EMPLOYES: Omit<Employe, "id">[] = [
 export function useSeedDefaultRHData() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async () => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -909,7 +948,7 @@ export function useSeedDefaultRHData() {
       return true;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["rh"] });
+      qc.invalidateQueries({ queryKey: rhKeys.root(tenantId, user?.uid) });
     },
   });
 }

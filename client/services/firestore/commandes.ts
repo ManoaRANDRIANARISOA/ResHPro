@@ -1,19 +1,28 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Commande } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, createDoc, updateTenantDoc, fetchDoc } from "./utils";
 import { where, increment } from "firebase/firestore";
 import { MenuItem, StockProduit } from "@shared/api";
 import { FicheTechnique } from "@shared/fiche-technique";
 
 export const commandesKeys = {
-  all: ["commandes"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "commandes"),
+  byReservation: (
+    tenantId: string | null | undefined,
+    uid: string | null | undefined,
+    reservationId: string
+  ) => tenantKey(tenantId, uid, "commandes", reservationId),
 };
 
 export function useReservationCommandes(reservationId: string) {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: [...commandesKeys.all, reservationId],
+    queryKey: commandesKeys.byReservation(tenantId, user?.uid, reservationId),
     queryFn: async () => {
       if (!tenantId || !reservationId) return [];
       return fetchCollection<Commande>(tenantId, "commandes", where("reservationId", "==", reservationId));
@@ -25,6 +34,7 @@ export function useReservationCommandes(reservationId: string) {
 export function useAddCommande() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Pick<Commande, "reservationId" | "menuItemId" | "quantite">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -34,13 +44,15 @@ export function useAddCommande() {
       };
       return createDoc<Commande>(tenantId, "commandes", c);
     },
-    onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: [...commandesKeys.all, v.reservationId] }),
+    onSuccess: (_d, v) =>
+      qc.invalidateQueries({ queryKey: commandesKeys.byReservation(tenantId, user?.uid, v.reservationId) }),
   });
 }
 
 export function useSendBatch() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ reservationId }: { reservationId: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -52,13 +64,15 @@ export function useSendBatch() {
       
       await Promise.all(promises);
     },
-    onSuccess: (_r, v) => qc.invalidateQueries({ queryKey: [...commandesKeys.all, v.reservationId] }),
+    onSuccess: (_r, v) =>
+      qc.invalidateQueries({ queryKey: commandesKeys.byReservation(tenantId, user?.uid, v.reservationId) }),
   });
 }
 
 export function useCancelCommande() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id, motif }: { id: string, motif?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -70,13 +84,14 @@ export function useCancelCommande() {
       await updateTenantDoc(tenantId, "commandes", id, updateData);
     },
     // We would need the reservationId to invalidate properly, assuming it's refetched or we invalidate all
-    onSuccess: () => qc.invalidateQueries({ queryKey: commandesKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: commandesKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useCancelPendingCommandesForReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ reservationId }: { reservationId: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -88,13 +103,15 @@ export function useCancelPendingCommandesForReservation() {
         
       await Promise.all(promises);
     },
-    onSuccess: (_r, v) => qc.invalidateQueries({ queryKey: [...commandesKeys.all, v.reservationId] }),
+    onSuccess: (_r, v) =>
+      qc.invalidateQueries({ queryKey: commandesKeys.byReservation(tenantId, user?.uid, v.reservationId) }),
   });
 }
 
 export function useMarkServed() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   
   return useMutation({
     mutationFn: async ({ reservationId }: { reservationId: string }) => {
@@ -140,8 +157,8 @@ export function useMarkServed() {
       await Promise.all(promises);
     },
     onSuccess: (_r, v) => {
-      qc.invalidateQueries({ queryKey: [...commandesKeys.all, v.reservationId] });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: commandesKeys.byReservation(tenantId, user?.uid, v.reservationId) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }
@@ -149,15 +166,16 @@ export function useMarkServed() {
 export function useEndOfService() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ reservationId }: { reservationId: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       // Mettre à jour le statut de la réservation à "terminee"
       await updateTenantDoc(tenantId, "reservations", reservationId, { statut: "terminee" });
     },
-    onSuccess: (_r, v) => {
-      qc.invalidateQueries({ queryKey: ["reservations"] });
-      qc.invalidateQueries({ queryKey: ["tables"] });
+    onSuccess: (_r, _v) => {
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "reservations") });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "tables") });
     },
   });
 }

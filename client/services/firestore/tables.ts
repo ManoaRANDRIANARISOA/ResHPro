@@ -1,10 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { TableResto } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, setDocWithId, deleteTenantDoc } from "./utils";
 
 export const tablesKeys = {
-  all: ["tables"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "tables"),
 };
 
 export const DEFAULT_TABLES: TableResto[] = Array.from({ length: 12 }, (_, i) => ({
@@ -16,8 +19,9 @@ export const DEFAULT_TABLES: TableResto[] = Array.from({ length: 12 }, (_, i) =>
 
 export function useTables() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: tablesKeys.all,
+    queryKey: tablesKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return DEFAULT_TABLES;
       const list = await fetchCollection<TableResto>(tenantId, "tables");
@@ -30,6 +34,7 @@ export function useTables() {
 export function useSaveTables() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (newTables: TableResto[]) => {
       if (!tenantId) throw new Error("Tenant ID required");
@@ -45,7 +50,7 @@ export function useSaveTables() {
       return newTables;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: tablesKeys.all });
+      qc.invalidateQueries({ queryKey: tablesKeys.all(tenantId, user?.uid) });
     },
   });
 }

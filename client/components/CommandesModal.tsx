@@ -18,7 +18,7 @@ import {
   Typography,
 } from "@mui/material";
 import DeleteIcon from "@mui/icons-material/Delete";
-import { useAppSelector } from "@/store";
+import { useRBAC } from "@/hooks/useRBAC";
 import {
   useMenuItems,
   useReservationCommandes,
@@ -46,7 +46,7 @@ export default function CommandesModal({
   const served = useMarkServed();
   const add = useAddCommande();
   const cancel = useCancelCommande();
-  const role = useAppSelector((s) => s.session.role);
+  const { role } = useRBAC();
 
   const canSend = useMemo(
     () => role === "serveur" || role === "chef_salle" || role === "comptoir",

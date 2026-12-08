@@ -1,16 +1,20 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Evenement } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
 
 export const eventsKeys = {
-  all: ["events"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "events"),
 };
 
 export function useEvenements() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: eventsKeys.all,
+    queryKey: eventsKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       return fetchCollection<Evenement>(tenantId, "evenements");
@@ -22,15 +26,16 @@ export function useEvenements() {
 export function useCreateEvenement() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<Evenement, "id">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return createDoc<Evenement>(tenantId, "evenements", payload);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: eventsKeys.all });
+      qc.invalidateQueries({ queryKey: eventsKeys.all(tenantId, user?.uid) });
       // Invalidation des factures si besoin dans un contexte global
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }
@@ -38,6 +43,7 @@ export function useCreateEvenement() {
 export function useUpdateEvenement() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Evenement> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -46,8 +52,8 @@ export function useUpdateEvenement() {
       return { id, ...data };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: eventsKeys.all });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: eventsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }
@@ -55,6 +61,7 @@ export function useUpdateEvenement() {
 export function useDeleteEvenement() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -62,8 +69,8 @@ export function useDeleteEvenement() {
       return id;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: eventsKeys.all });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: eventsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }

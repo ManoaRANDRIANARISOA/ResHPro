@@ -74,7 +74,6 @@ import {
 } from "@/services/api";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { useAppSelector } from "@/store";
 import { useRBAC } from "@/hooks/useRBAC";
 import {
   Reservation,

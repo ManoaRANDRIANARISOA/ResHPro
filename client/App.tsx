@@ -6,8 +6,6 @@ import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-
 import NotFound from "./pages/NotFound";
 import { ThemeProvider, CssBaseline, createTheme } from "@mui/material";
 import { theme as defaultTheme } from "@/theme/mui";
-import { Provider } from "react-redux";
-import { store } from "@/store";
 import { AppLayout } from "@/layout/AppLayout";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { TenantProvider, useTenant } from "@/contexts/TenantContext";
@@ -34,7 +32,16 @@ import RHPage from "@/pages/rh";
 import { SubscriptionBlockedScreen } from "@/components/SubscriptionBlockedScreen";
 import { getSubscriptionDetails } from "@shared/tenant";
 
-const queryClient = new QueryClient();
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 3 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 import { Component, ErrorInfo, ReactNode, useEffect, useState } from "react";
 
@@ -241,30 +248,28 @@ function TenantRoutes() {
 }
 
 const App = () => (
-  <Provider store={store}>
-    <QueryClientProvider client={queryClient}>
-      <CssBaseline />
-      <AuthProvider>
-        <BrowserRouter>
-          <Routes>
-            {/* Route super-admin sans tenant */}
-            <Route path="/superadmin/*" element={<SuperAdminDashboard />} />
-            
-            {/* Routes avec tenant */}
-            <Route path="/:tenantId/*" element={
-              <TenantProvider>
-                <TenantRoutes />
-              </TenantProvider>
-            } />
-            
-            {/* Racine et routes inexistantes -> 404 */}
-            <Route path="/" element={<NotFound />} />
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </BrowserRouter>
-      </AuthProvider>
-    </QueryClientProvider>
-  </Provider>
+  <QueryClientProvider client={queryClient}>
+    <CssBaseline />
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          {/* Route super-admin sans tenant */}
+          <Route path="/superadmin/*" element={<SuperAdminDashboard />} />
+          
+          {/* Routes avec tenant */}
+          <Route path="/:tenantId/*" element={
+            <TenantProvider>
+              <TenantRoutes />
+            </TenantProvider>
+          } />
+          
+          {/* Racine et routes inexistantes -> 404 */}
+          <Route path="/" element={<NotFound />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  </QueryClientProvider>
 );
 
 createRoot(document.getElementById("root")!).render(<App />);

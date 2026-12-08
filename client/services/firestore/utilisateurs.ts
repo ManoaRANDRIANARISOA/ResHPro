@@ -1,12 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Utilisateur } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
-import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
+import { fetchCollection, createDoc } from "./utils";
 import { auth } from "@/services/firebase-auth";
 import { normalizeRole } from "@/hooks/useRBAC";
 
 export const usersKeys = {
-  all: ["users"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "users"),
 };
 
 const DEFAULT_USERS = (tenantId: string): Omit<Utilisateur, "id">[] => [
@@ -20,8 +23,9 @@ const DEFAULT_USERS = (tenantId: string): Omit<Utilisateur, "id">[] => [
 
 export function useUsers() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: usersKeys.all,
+    queryKey: usersKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       const list = await fetchCollection<Utilisateur>(tenantId, "utilisateurs");
@@ -46,136 +50,138 @@ export function useUsers() {
 export function useCreateUser() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<Utilisateur, "id"> & { password?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      
+
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error("Session expirée : veuillez vous reconnecter pour créer un utilisateur");
+      }
+
       const { password, ...userData } = payload;
+      if (!password || password.trim().length < 6) {
+        throw new Error("Un mot de passe d'au moins 6 caractères est obligatoire");
+      }
+
       const cleanData = {
         ...userData,
         login: userData.login.toLowerCase().trim(),
         role: normalizeRole(userData.role),
       };
 
-      // 1. Tenter d'abord la création complète via le backend Express (Auth User + Firestore avec UID)
-      try {
-        const currentUser = auth.currentUser;
-        if (currentUser && password) {
-          const token = await currentUser.getIdToken();
-          const response = await fetch("/api/users", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${token}`
-            },
-            body: JSON.stringify({
-              ...cleanData,
-              password,
-              tenantId
-            })
-          });
-          if (response.ok) {
-            const data = await response.json();
-            if (data.success && data.user) {
-              // Le serveur a déjà créé le document dans Firestore avec l'UID
-              return data.user as Utilisateur;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn("API Express non disponible, bascule sur création Firestore directe:", err);
+      const token = await currentUser.getIdToken();
+      const response = await fetch("/api/users", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...cleanData,
+          password: password.trim(),
+          tenantId,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.success || !data?.user) {
+        throw new Error(data?.error || "Erreur lors de la création de l'utilisateur");
       }
 
-      // 2. Fallback direct dans Firestore uniquement si le serveur n'a pas créé l'utilisateur
-      const created = await createDoc<Utilisateur>(tenantId, "utilisateurs", cleanData);
-      return created;
+      return data.user as Utilisateur;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useUpdateUser() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Utilisateur> & { id: string; password?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      const { id, password, ...data } = payload;
-      const cleanData: any = { ...data };
-      if (cleanData.login) cleanData.login = cleanData.login.toLowerCase().trim();
-      if (cleanData.role) cleanData.role = normalizeRole(cleanData.role);
 
-      // 1. Tenter la mise à jour complète via le backend Express (Auth email/password/claims + Firestore)
-      try {
-        const currentUser = auth.currentUser;
-        if (currentUser) {
-          const token = await currentUser.getIdToken();
-          const response = await fetch(`/api/users/${id}`, {
-            method: "PUT",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${token}`
-            },
-            body: JSON.stringify({
-              ...cleanData,
-              password,
-              tenantId
-            })
-          });
-          if (response.ok) {
-            const resData = await response.json();
-            if (resData.success && resData.user) {
-              return resData.user as Utilisateur;
-            }
-          } else {
-            const errData = await response.json();
-            throw new Error(errData.error || "Erreur lors de la modification de l'utilisateur");
-          }
-        }
-      } catch (err: any) {
-        console.warn("Erreur API Express pour update user, bascule sur Firestore:", err);
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error("Session expirée : veuillez vous reconnecter pour modifier un utilisateur");
       }
 
-      // 2. Fallback direct Firestore
-      await updateTenantDoc(tenantId, "utilisateurs", id, cleanData);
-      return { id, ...cleanData };
+      const { id, password, ...data } = payload;
+      const cleanData: Record<string, unknown> = { ...data };
+      if (typeof cleanData.login === "string") {
+        cleanData.login = cleanData.login.toLowerCase().trim();
+      }
+      if (typeof cleanData.role === "string") {
+        cleanData.role = normalizeRole(cleanData.role);
+      }
+
+      const token = await currentUser.getIdToken();
+      const response = await fetch(`/api/users/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...cleanData,
+          ...(password !== undefined ? { password } : {}),
+          tenantId,
+        }),
+      });
+
+      const resData = await response.json().catch(() => ({}));
+      if (!response.ok || !resData?.success || !resData?.user) {
+        throw new Error(resData?.error || "Erreur lors de la modification de l'utilisateur");
+      }
+
+      return resData.user as Utilisateur;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useDeleteUser() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
 
-      try {
-        const currentUser = auth.currentUser;
-        if (currentUser) {
-          const token = await currentUser.getIdToken();
-          await fetch(`/api/users/${id}?tenantId=${tenantId}`, {
-            method: "DELETE",
-            headers: {
-              "Authorization": `Bearer ${token}`
-            }
-          });
-        }
-      } catch (err) {
-        console.warn("Erreur API Express pour delete user:", err);
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error("Session expirée : veuillez vous reconnecter pour supprimer un utilisateur");
       }
 
-      await deleteTenantDoc(tenantId, "utilisateurs", id);
+      const token = await currentUser.getIdToken();
+      const response = await fetch(
+        `/api/users/${encodeURIComponent(id)}?tenantId=${encodeURIComponent(tenantId)}`,
+        {
+          method: "DELETE",
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      const resData = await response.json().catch(() => ({}));
+      if (!response.ok || !resData?.success) {
+        throw new Error(resData?.error || "Erreur lors de la suppression de l'utilisateur");
+      }
+
       return true;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useGenerateDefaultUsers() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async () => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -191,6 +197,6 @@ export function useGenerateDefaultUsers() {
       }
       return seeded;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all(tenantId, user?.uid) }),
   });
 }

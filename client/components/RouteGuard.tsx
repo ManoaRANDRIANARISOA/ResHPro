@@ -1,19 +1,17 @@
 import { PropsWithChildren } from "react";
-import { Navigate, useLocation, useParams } from "react-router-dom";
-import { useAppSelector } from "@/store";
-import { Role, normalizeRole } from "@/hooks/useRBAC";
+import { Navigate } from "react-router-dom";
+import { Role } from "@shared/api";
+import { useTenant } from "@/contexts/TenantContext";
+import { useRBAC } from "@/hooks/useRBAC";
 
-export function RouteGuard({ allowed, children }: PropsWithChildren<{ allowed: Role[] }>) {
-  const rawRole = useAppSelector((s) => s.session.role);
-  const role = normalizeRole(rawRole);
-  const location = useLocation();
-  const { tenantId } = useParams();
-
+export default function RouteGuard({
+  allowed,
+  children,
+}: PropsWithChildren<{ allowed: Role[] }>) {
+  const { role } = useRBAC();
+  const { tenantId } = useTenant();
   if (!allowed.includes(role)) {
-    console.warn("Accès refusé:", { rawRole, normalizedRole: role, path: location.pathname });
-    return <Navigate to={`/${tenantId}/dashboard`} replace />;
+    return <Navigate to={`/${tenantId}/dashboard?notice=forbidden`} replace />;
   }
   return <>{children}</>;
 }
-
-export default RouteGuard;

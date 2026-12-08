@@ -1,6 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Facture, isProformaDocument } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, fetchDoc, createDoc, updateTenantDoc, getTenantDoc, deleteTenantDoc } from "./utils";
 import { addDays } from "date-fns";
 import { FicheTechnique } from "@shared/fiche-technique";
@@ -8,13 +10,15 @@ import { writeBatch, increment, runTransaction, doc } from "firebase/firestore";
 import { db } from "@/services/firebase";
 
 export const facturesKeys = {
-  all: ["factures"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "factures"),
 };
 
 export function useFactures() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: facturesKeys.all,
+    queryKey: facturesKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       return fetchCollection<Facture>(tenantId, "factures");
@@ -179,6 +183,7 @@ export async function restoreStockForFactureLines(tenantId: string, lignes: any[
 export function useCreateFacture() {
   const qc = useQueryClient();
   const { tenantId, config } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<Facture, "id" | "date" | "dueDate" | "statut" | "numero"> & { date?: string; dueDate?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -215,8 +220,8 @@ export function useCreateFacture() {
       return createdFacture;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: facturesKeys.all });
-      qc.invalidateQueries({ queryKey: ["stock"] });
+      qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
     },
   });
 }
@@ -224,6 +229,7 @@ export function useCreateFacture() {
 export function useUpdateFactureStatut() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id, statut }: { id: string; statut: Facture["statut"] }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -251,8 +257,8 @@ export function useUpdateFactureStatut() {
       return true;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: facturesKeys.all });
-      qc.invalidateQueries({ queryKey: ["stock"] });
+      qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
     },
   });
 }
@@ -260,6 +266,7 @@ export function useUpdateFactureStatut() {
 export function useUpdateFacture() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Facture> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -268,11 +275,11 @@ export function useUpdateFacture() {
       return { id, ...data };
     },
     onSuccess: (updated) => {
-      qc.setQueryData<Facture[]>(facturesKeys.all, (old) =>
+      qc.setQueryData<Facture[]>(facturesKeys.all(tenantId, user?.uid), (old) =>
         old ? old.map((f) => (f.id === updated.id ? { ...f, ...updated } : f)) : old
       );
-      qc.invalidateQueries({ queryKey: facturesKeys.all });
-      qc.invalidateQueries({ queryKey: ["reservations"] });
+      qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "reservations") });
     },
   });
 }
@@ -280,6 +287,7 @@ export function useUpdateFacture() {
 export function useDeleteFacture() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -299,13 +307,14 @@ export function useDeleteFacture() {
       await deleteTenantDoc(tenantId, "factures", id);
       return id;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: facturesKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useValidateProforma() {
   const qc = useQueryClient();
   const { tenantId, config } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id, newDate }: { id: string; newDate?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -345,8 +354,8 @@ export function useValidateProforma() {
       return { id, ...updates };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: facturesKeys.all });
-      qc.invalidateQueries({ queryKey: ["stock"] });
+      qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
     },
   });
 }

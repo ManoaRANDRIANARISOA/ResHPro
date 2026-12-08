@@ -1,30 +1,197 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Config publique lisible sans auth (pour la page login Option B)
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuth() && request.auth.token.superAdmin == true;
+    }
+
+    function effectiveRole() {
+      return isAuth() && request.auth.token.role == 'staff_resto'
+        ? 'serveur'
+        : (isAuth() ? request.auth.token.role : null);
+    }
+
+    function hasRole(roles) {
+      return isSuperAdmin() || (isAuth() && effectiveRole() in roles);
+    }
+
+    // ADR-002 : zéro get() dans firestore.rules ; statut et échéance (+ grâce) portés par Custom Claims
+    function isSubActive() {
+      return isAuth()
+        && request.auth.token.get('suspended', false) != true
+        && (!('subUntil' in request.auth.token) || request.time.toMillis() <= request.auth.token.subUntil);
+    }
+
+    function inTenant(tenantId) {
+      return isSuperAdmin()
+        || (isAuth() && request.auth.token.tenantId == tenantId && isSubActive());
+    }
+
+    function configWritesProtectedFields() {
+      return resource == null
+        ? request.resource.data.keys().hasAny(['subscription', 'modules', 'policies'])
+        : request.resource.data.diff(resource.data).affectedKeys().hasAny(['subscription', 'modules', 'policies']);
+    }
+
+    // Config publique pré-login (nom, logo, theme, infos fiscales) — create/delete et champs sensibles réservés Super-Admin
     match /tenants/{tenantId}/publicConfig/{doc} {
       allow read: if true;
-      allow write: if request.auth != null 
-        && request.auth.token.superAdmin == true;
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin()
+        || (
+          inTenant(tenantId)
+          && hasRole(['admin', 'direction'])
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['subscription', 'modules', 'policies'])
+        );
     }
-    
-    // Données du tenant — auth requise + isolation
+
+    // Configuration interne du tenant — écriture admin / direction interdite sur subscription, modules et policies ;
+    // resp_hebergement limité aux champs tarifs/chambres sur update existant (Tarifs.tsx)
     match /tenants/{tenantId}/config/{doc} {
-      allow read: if request.auth != null 
-        && (request.auth.token.tenantId == tenantId || request.auth.token.superAdmin == true);
-      allow write: if request.auth != null 
-        && ((request.auth.token.tenantId == tenantId && request.auth.token.role == "admin") || request.auth.token.superAdmin == true);
+      allow read: if inTenant(tenantId);
+      allow create, delete: if isSuperAdmin()
+        || (inTenant(tenantId) && hasRole(['admin', 'direction']) && !configWritesProtectedFields());
+      allow update: if isSuperAdmin()
+        || (inTenant(tenantId) && hasRole(['admin', 'direction']) && !configWritesProtectedFields())
+        || (
+          inTenant(tenantId)
+          && effectiveRole() == 'resp_hebergement'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'hebergementTypes',
+            'hebergementPacks',
+            'hebergementTaxes',
+            'breakfastPrice',
+            'checkInHour',
+            'checkOutHour',
+            'updatedAt'
+          ])
+        );
     }
-    
-    match /tenants/{tenantId}/{collection}/{document=**} {
-      allow read, write: if request.auth != null 
-        && (request.auth.token.tenantId == tenantId || request.auth.token.superAdmin == true);
+
+    // Document racine du tenant
+    match /tenants/{tenantId} {
+      allow read: if inTenant(tenantId);
+      allow write: if isSuperAdmin();
     }
-    
+
+    // Profils utilisateurs : lecture limitée à admin/direction ou à son propre profil ; écriture admin / Super-Admin
+    match /tenants/{tenantId}/utilisateurs/{userId} {
+      allow read: if isSuperAdmin() || (
+        isAuth() && request.auth.token.tenantId == tenantId && (
+          hasRole(['admin', 'direction'])
+          || resource == null
+          || resource.data.login == request.auth.token.email
+          || resource.data.authUid == request.auth.uid
+          || request.auth.uid == userId
+        )
+      );
+      allow write: if isSuperAdmin() || (inTenant(tenantId) && hasRole(['admin']));
+    }
+
+    // RH & Paie (données sensibles salaires / bulletins)
+    match /tenants/{tenantId}/employes/{docId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto']);
+    }
+    match /tenants/{tenantId}/planning_shifts/{docId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto']);
+    }
+    match /tenants/{tenantId}/pointages/{docId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto']);
+    }
+    match /tenants/{tenantId}/avances_salaire/{docId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto']);
+    }
+    match /tenants/{tenantId}/bulletins_paie/{docId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto']);
+    }
+
+    // Facturation & Compteurs fiscaux séquentiels
+    match /tenants/{tenantId}/factures/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'comptoir', 'reception', 'resp_hebergement', 'resp_resto', 'dircom']);
+    }
+    match /tenants/{tenantId}/counters/{docId} {
+      allow read, write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'comptable', 'comptoir', 'reception', 'resp_hebergement', 'resp_resto', 'dircom']);
+    }
+
+    // Hébergement & Clients
+    match /tenants/{tenantId}/chambres/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'dircom']);
+    }
+    match /tenants/{tenantId}/chambresMaintenance/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception']);
+    }
+    match /tenants/{tenantId}/reservations/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'resp_resto', 'chef_salle', 'comptoir', 'comptable', 'dircom', 'serveur']);
+    }
+    match /tenants/{tenantId}/clients/{docId} {
+      allow read: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'economat', 'dircom', 'resp_resto', 'comptable']);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'dircom']);
+    }
+
+    // Restauration & Événements
+    match /tenants/{tenantId}/tables/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_resto', 'chef_salle', 'serveur', 'comptoir', 'reception', 'bar', 'cuisine']);
+    }
+    match /tenants/{tenantId}/menu/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_resto', 'chef_salle', 'cuisine']);
+    }
+    match /tenants/{tenantId}/commandes/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_resto', 'chef_salle', 'serveur', 'cuisine', 'bar', 'comptoir', 'reception']);
+    }
+    match /tenants/{tenantId}/evenements/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_resto', 'chef_salle', 'comptoir', 'dircom', 'reception']);
+    }
+    match /tenants/{tenantId}/fiches-techniques/{docId} {
+      allow read: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_resto', 'chef_salle', 'cuisine', 'economat', 'comptable', 'serveur']);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_resto', 'chef_salle', 'cuisine']);
+    }
+
+    // Stock & Journal des mouvements
+    match /tenants/{tenantId}/stock/{docId} {
+      allow read: if inTenant(tenantId);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'economat', 'resp_hebergement', 'resp_resto', 'cuisine', 'bar', 'comptoir', 'reception', 'comptable', 'serveur', 'chef_salle']);
+    }
+    match /tenants/{tenantId}/mouvements-stock/{docId} {
+      allow read: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'economat', 'resp_hebergement', 'resp_resto', 'comptable']);
+      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'economat', 'resp_hebergement', 'resp_resto', 'cuisine', 'bar', 'comptoir']);
+    }
+
     // Super-admin uniquement
     match /superadmin/{document=**} {
-      allow read, write: if request.auth != null 
-        && request.auth.token.superAdmin == true;
+      allow read, write: if isSuperAdmin();
     }
   }
 }

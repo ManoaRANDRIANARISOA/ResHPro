@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useAppSelector } from "@/store";
+import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import { Role } from "@shared/api";
 
@@ -54,12 +54,15 @@ export const normalizeRole = (r?: string | null): Role => {
     comptable: "comptable",
     "comptable / trésorerie": "comptable",
   };
-  return map[clean] || (clean as Role);
+  return map[clean] || "serveur";
 };
 
 export const useRBAC = () => {
-  const rawRole = useAppSelector((s) => s.session.role);
-  const role = normalizeRole(rawRole);
+  const { user } = useAuth();
+  const role = useMemo<Role>(() => {
+    if (user?.superAdmin && !user?.role) return "admin";
+    return normalizeRole(user?.role);
+  }, [user?.role, user?.superAdmin]);
   const { config, tenantId } = useTenant();
 
   const isRHActive = Boolean(

@@ -119,18 +119,17 @@ export default function SuperAdminDashboard() {
   // Gestion du changement de durée dans le formulaire de création
   function handleDurationChange(duration: string) {
     const start = new Date(form.subscriptionStartDate || new Date());
-    let end: Date;
-    if (duration === "1") end = addMonths(start, 1);
-    else if (duration === "3") end = addMonths(start, 3);
-    else if (duration === "6") end = addMonths(start, 6);
-    else if (duration === "12") end = addMonths(start, 12);
-    else if (duration === "trial14") end = addDays(start, 14);
-    else end = addMonths(start, 1);
+    let nextEndDate = form.subscriptionEndDate;
+    if (duration === "1") nextEndDate = format(addMonths(start, 1), "yyyy-MM-dd");
+    else if (duration === "3") nextEndDate = format(addMonths(start, 3), "yyyy-MM-dd");
+    else if (duration === "6") nextEndDate = format(addMonths(start, 6), "yyyy-MM-dd");
+    else if (duration === "12") nextEndDate = format(addMonths(start, 12), "yyyy-MM-dd");
+    else if (duration === "trial14") nextEndDate = format(addDays(start, 14), "yyyy-MM-dd");
 
     setForm({
       ...form,
       subscriptionDuration: duration,
-      subscriptionEndDate: format(end, "yyyy-MM-dd"),
+      subscriptionEndDate: nextEndDate,
     });
   }
 
@@ -138,12 +137,18 @@ export default function SuperAdminDashboard() {
   function handleProvision() {
     if (!form.tenantId || !form.nom) return;
 
+    const isTrial = form.subscriptionDuration === "trial14";
+    const parsedMonths = Number(form.subscriptionDuration);
     const subscription: TenantSubscription = {
-      status: "active",
+      status: isTrial ? "trial" : "active",
       startDate: form.subscriptionStartDate,
       endDate: form.subscriptionEndDate,
       plan: form.subscriptionPlan,
-      durationMonths: Number(form.subscriptionDuration) || 12,
+      durationMonths: isTrial
+        ? 0
+        : Number.isFinite(parsedMonths) && parsedMonths > 0
+          ? parsedMonths
+          : undefined,
       contactCommercial: {
         telephone: "034 71 517 89",
         email: "man.wrk@gmail.com",
@@ -169,9 +174,13 @@ export default function SuperAdminDashboard() {
           telephone: "",
           email: "",
           invoicePrefix: "INV",
+          subscriptionDuration: "12",
           subscriptionStartDate: todayStr,
           subscriptionEndDate: defaultEndStr,
         });
+      },
+      onError: (err: any) => {
+        alert(err?.message || "Erreur lors du provisionnement de l'établissement.");
       }
     });
   }
@@ -909,10 +918,20 @@ export default function SuperAdminDashboard() {
                   label="Durée du renouvellement"
                   value={renewMonths}
                   onChange={(e) => {
-                    setRenewMonths(e.target.value);
+                    const nextDuration = e.target.value;
+                    setRenewMonths(nextDuration);
+                    const sub =
+                      selectedTenant.config?.subscription ||
+                      selectedTenant.publicConfig?.subscription;
                     const now = new Date();
-                    if (e.target.value !== "custom") {
-                      setRenewCustomEndDate(format(addMonths(now, Number(e.target.value)), "yyyy-MM-dd"));
+                    const baseDate =
+                      sub?.endDate && new Date(sub.endDate) > now
+                        ? new Date(sub.endDate)
+                        : now;
+                    if (nextDuration !== "custom") {
+                      setRenewCustomEndDate(
+                        format(addMonths(baseDate, Number(nextDuration)), "yyyy-MM-dd")
+                      );
                     }
                   }}
                 >

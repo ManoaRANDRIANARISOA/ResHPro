@@ -1,3 +1,7 @@
+import { addDaysToYMD, toHotelYMD } from "./hotelDates";
+
+// Configuration et Types Multi-Tenant (SaaS) pour ResiPro
+
 export interface HebergementPack {
   id: string;
   nom: string;
@@ -12,6 +16,7 @@ export interface HebergementTaxe {
   nom: string;
   description?: string;
   typeCalcul: "fixe" | "par_nuitee" | "par_chambre_nuitee" | "par_personne_nuitee";
+  scope?: "per_reservation" | "per_stay" | "per_night_per_room";
   montant: number; // Prix en Ariary (Ar)
   actif: boolean;
 }
@@ -22,6 +27,7 @@ export const DEFAULT_HEBERGEMENT_TAXES: HebergementTaxe[] = [
     nom: "Taxe Communale",
     description: "Taxe communale forfaitaire par séjour.",
     typeCalcul: "fixe",
+    scope: "per_reservation",
     montant: 4000,
     actif: true,
   },
@@ -30,19 +36,27 @@ export const DEFAULT_HEBERGEMENT_TAXES: HebergementTaxe[] = [
     nom: "Vignette Touristique",
     description: "Vignette touristique par nuitée de séjour.",
     typeCalcul: "par_nuitee",
+    scope: "per_night_per_room",
     montant: 5000,
     actif: true,
   },
 ];
+
+export interface TenantPolicies {
+  dircomScope?: "all" | "own";
+  billingMode?: "per_stay" | "per_reservation";
+}
 
 export const GRACE_PERIOD_DAYS = 5;
 
 export interface TenantSubscription {
   status: "active" | "trial" | "expiring_soon" | "grace_period" | "expired" | "suspended";
   startDate: string; // Format YYYY-MM-DD
-  endDate: string; // Format YYYY-MM-DD
+  endDate: string;   // Format YYYY-MM-DD
   plan: "standard" | "premium" | "custom";
-  durationMonths?: number;
+  durationMonths?: number; // ex: 1, 3, 6, 12, ou 0 pour trial
+  graceDays?: number;
+  expiredMode?: "blocked" | "readonly";
   contactCommercial?: {
     nom?: string;
     telephone?: string;
@@ -78,6 +92,7 @@ export interface TenantConfig {
   breakfastPrice: number;
   eventRatePerPerson: number;
   subscription?: TenantSubscription;
+  policies?: TenantPolicies;
   theme: {
     primary: string;
     secondary: string;
@@ -127,52 +142,104 @@ export interface TenantPublicConfig {
   };
 }
 
+function diffCivilDaysYMD(fromYMD: string, toYMD: string): number {
+  const [fy, fm, fd] = fromYMD.split("-").map(Number);
+  const [ty, tm, td] = toYMD.split("-").map(Number);
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  const diff = Math.round((toUtc - fromUtc) / 86400000);
+  return diff === 0 ? 0 : diff;
+}
+
+function resolveCommercialContact(sub?: TenantSubscription) {
+  const commercialTel =
+    sub?.contactCommercial?.telephone && !sub.contactCommercial.telephone.includes("00 000 00")
+      ? sub.contactCommercial.telephone
+      : "034 71 517 89";
+
+  const commercialMail =
+    sub?.contactCommercial?.email && !sub.contactCommercial.email.includes("reshpro.mg")
+      ? sub.contactCommercial.email
+      : "man.wrk@gmail.com";
+
+  return {
+    telephone: commercialTel,
+    email: commercialMail,
+    nom: sub?.contactCommercial?.nom || "Service Commercial ResiPro",
+  };
+}
+
+export function computeSubscriptionSubUntilMs(sub?: TenantSubscription): number | undefined {
+  if (!sub?.endDate) return undefined;
+  const endYMD = toHotelYMD(sub.endDate);
+  if (!endYMD) return undefined;
+
+  const graceDays =
+    typeof sub.graceDays === "number" && sub.graceDays >= 0
+      ? Math.floor(sub.graceDays)
+      : GRACE_PERIOD_DAYS;
+  const graceEndYMD = addDaysToYMD(endYMD, graceDays);
+  const dayAfterYMD = addDaysToYMD(graceEndYMD, 1);
+  const [y, m, d] = dayAfterYMD.split("-").map(Number);
+  if ([y, m, d].some(isNaN)) return undefined;
+
+  // Fin de la journée de grâce en UTC+3 (23:59:59.999 UTC+3)
+  return Date.UTC(y, m - 1, d, 0, 0, 0, 0) - 3 * 3600000 - 1;
+}
+
 /**
  * Calcul dynamique et sécurisé du statut d'abonnement, période de grâce et jours restants
+ * basé strictement sur le calendrier civil hôtelier UTC+3 (sans effet fuseau local ni -0).
  */
-export function getSubscriptionDetails(sub?: TenantSubscription) {
-  const defaultCommercial = {
-    telephone: "034 71 517 89",
-    email: "man.wrk@gmail.com",
-    nom: "Service Commercial ResiPro",
-  };
+export function getSubscriptionDetails(
+  sub?: TenantSubscription,
+  referenceDate: Date | string = new Date()
+) {
+  const contactCommercial = resolveCommercialContact(sub);
+  const isSuspended = sub?.status === "suspended";
+  const effectiveGraceDays =
+    typeof sub?.graceDays === "number" && sub.graceDays >= 0
+      ? Math.floor(sub.graceDays)
+      : GRACE_PERIOD_DAYS;
+  const expiredMode = sub?.expiredMode === "readonly" ? ("readonly" as const) : ("blocked" as const);
 
-  if (!sub || !sub.endDate) {
+  const endYMD = sub?.endDate ? toHotelYMD(sub.endDate) : "";
+
+  if (!sub || !endYMD) {
     return {
-      status: "active" as const,
-      daysRemaining: 999,
+      status: isSuspended ? ("suspended" as const) : sub?.status === "trial" ? ("trial" as const) : ("active" as const),
+      daysRemaining: isSuspended ? 0 : 999,
       isExpired: false,
       isExpiringSoon: false,
       isGracePeriod: false,
       graceDaysRemaining: 0,
-      isBlocked: false,
+      isBlocked: isSuspended,
+      expiredMode,
       endDateFormatted: "",
-      contactCommercial: defaultCommercial,
-      suspendedReason: undefined,
+      contactCommercial,
+      suspendedReason: sub?.suspendedReason,
     };
   }
 
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const end = new Date(sub.endDate);
-  end.setHours(23, 59, 59, 999);
+  const todayYMD = toHotelYMD(referenceDate) || toHotelYMD(new Date());
+  const rawDaysRemaining = diffCivilDaysYMD(todayYMD, endYMD);
 
-  const diffTime = end.getTime() - now.getTime();
-  const daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  const isPastEndDate = rawDaysRemaining < 0;
+  const overdueDays = isPastEndDate ? -rawDaysRemaining : 0;
 
-  const isSuspended = sub.status === "suspended";
-  const isPastEndDate = daysRemaining < 0;
-
-  // Période de grâce B2B : 5 jours après l'échéance sans couper le service opérationnel
-  const isGracePeriod = !isSuspended && isPastEndDate && Math.abs(daysRemaining) <= GRACE_PERIOD_DAYS;
-  const graceDaysRemaining = isGracePeriod ? Math.max(0, GRACE_PERIOD_DAYS - Math.abs(daysRemaining) + 1) : 0;
+  // Période de grâce B2B : N jours civils après l'échéance sans couper le service opérationnel
+  const isGracePeriod = !isSuspended && isPastEndDate && overdueDays <= effectiveGraceDays;
+  const graceDaysRemaining = isGracePeriod
+    ? Math.max(0, effectiveGraceDays - overdueDays + 1)
+    : 0;
 
   // Blocage d'accès effectif (ferme) : suspension manuelle ou dépassement total de la période de grâce
   const isBlocked = isSuspended || (isPastEndDate && !isGracePeriod);
   const isExpired = isPastEndDate;
-  const isExpiringSoon = !isPastEndDate && daysRemaining <= 10;
+  const isExpiringSoon = !isPastEndDate && rawDaysRemaining <= 10;
 
-  let calculatedStatus: "active" | "trial" | "expiring_soon" | "grace_period" | "expired" | "suspended" = "active";
+  let calculatedStatus: "active" | "trial" | "expiring_soon" | "grace_period" | "expired" | "suspended" =
+    "active";
   if (isSuspended) {
     calculatedStatus = "suspended";
   } else if (isBlocked) {
@@ -185,31 +252,19 @@ export function getSubscriptionDetails(sub?: TenantSubscription) {
     calculatedStatus = "trial";
   }
 
-  // Si le numéro en base est le numéro temporaire (00 000 00) ou vide, utiliser le vrai numéro officiel
-  const commercialTel =
-    sub.contactCommercial?.telephone && !sub.contactCommercial.telephone.includes("00 000 00")
-      ? sub.contactCommercial.telephone
-      : "034 71 517 89";
-
-  const commercialMail =
-    sub.contactCommercial?.email && !sub.contactCommercial.email.includes("reshpro.mg")
-      ? sub.contactCommercial.email
-      : "man.wrk@gmail.com";
+  const normalizedDaysRemaining = rawDaysRemaining <= 0 ? 0 : rawDaysRemaining;
 
   return {
     status: calculatedStatus,
-    daysRemaining: Math.max(0, daysRemaining),
+    daysRemaining: normalizedDaysRemaining,
     isExpired,
     isExpiringSoon,
     isGracePeriod,
     graceDaysRemaining,
     isBlocked,
+    expiredMode,
     endDateFormatted: sub.endDate,
-    contactCommercial: {
-      telephone: commercialTel,
-      email: commercialMail,
-      nom: sub.contactCommercial?.nom || "Service Commercial ResiPro",
-    },
+    contactCommercial,
     suspendedReason: sub.suspendedReason,
   };
 }

@@ -69,7 +69,6 @@ import {
   Restaurant,
   Event as EventIcon,
 } from "@mui/icons-material";
-import { useAppSelector } from "@/store";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRBAC } from "@/hooks/useRBAC";
 import {

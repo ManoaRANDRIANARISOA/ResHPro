@@ -1,7 +1,7 @@
 import { Add } from "@mui/icons-material";
 import { Navigate } from "react-router-dom";
-import { useAppSelector } from "@/store";
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -11,7 +11,6 @@ import {
   DialogTitle,
   MenuItem,
   Paper,
-  Select,
   Stack,
   Switch,
   TextField,
@@ -20,7 +19,7 @@ import {
 import { useMemo, useState } from "react";
 import { useUsers, useCreateUser, useUpdateUser, useDeleteUser, useGenerateDefaultUsers } from "@/services/api";
 import { useTenant } from "@/contexts/TenantContext";
-import { normalizeRole } from "@/hooks/useRBAC";
+import { normalizeRole, useRBAC } from "@/hooks/useRBAC";
 
 type User = {
   id: string;
@@ -29,7 +28,7 @@ type User = {
   role: string;
   canal: string;
   derniere: string;
-  statut: "Actif" | "Invité" | "Suspendu";
+  statut: "Actif" | "Invité" | "Suspendu" | "Inactif";
 };
 
 type Role = {
@@ -167,7 +166,7 @@ const initialRoles: Omit<Role, "utilisateurs">[] = [
 
 export default function AdminPage() {
   const { tenantId } = useTenant();
-  const role = useAppSelector((s) => s.session.role);
+  const { role } = useRBAC();
   if (role !== "admin") return <Navigate to={`/${tenantId}/dashboard?notice=admin-only`} replace />;
   const { data: usersData } = useUsers();
   const createUser = useCreateUser();
@@ -205,10 +204,10 @@ export default function AdminPage() {
       role: toLabel(u.role),
       canal: "Tous",
       derniere: "",
-      statut: "Actif",
+      statut: ((u.statut as User["statut"]) || "Actif"),
     }));
   }, [usersData]);
-  const [roles, setRoles] = useState<Omit<Role, "utilisateurs">[]>(initialRoles);
+  const [roles] = useState<Omit<Role, "utilisateurs">[]>(initialRoles);
   
   // Filtres
   const [searchQuery, setSearchQuery] = useState("");
@@ -356,19 +355,6 @@ export default function AdminPage() {
     }));
   }, [roles, users]);
 
-  // Mettre à jour un rôle
-  function updateRolePermission(
-    roleId: string,
-    field: keyof Omit<Role, "id" | "nom" | "utilisateurs">,
-    value: string
-  ) {
-    setRoles((prev) =>
-      prev.map((r) =>
-        r.id === roleId ? { ...r, [field]: value } : r
-      )
-    );
-  }
-
   return (
     <Box>
       <Typography variant="h4" fontWeight={800} mb={2}>
@@ -515,11 +501,14 @@ export default function AdminPage() {
           ))}
         </Paper>
 
-        {/* Tableau des rôles avec permissions modifiables */}
+        {/* Tableau des rôles (référentiel lecture seule aligné sur les droits serveur) */}
         <Paper sx={{ p: 2 }}>
           <Typography fontWeight={700} mb={1}>
             Rôles et permissions
           </Typography>
+          <Alert severity="info" sx={{ mb: 2 }}>
+            Matrice informative issue du contrôle RBAC serveur (lecture seule). Pour modifier les droits d&apos;un collaborateur, modifiez son rôle métier directement dans sa fiche ci-dessus.
+          </Alert>
           <Box
             sx={{
               display: "grid",
@@ -554,81 +543,11 @@ export default function AdminPage() {
             >
               <Box fontWeight={700}>{r.nom}</Box>
               <Box>{r.utilisateurs}</Box>
-              <Box>
-                <Select
-                  size="small"
-                  value={r.hebergement}
-                  onChange={(e) =>
-                    updateRolePermission(r.id, "hebergement", e.target.value)
-                  }
-                  sx={{ minWidth: 100 }}
-                >
-                  <MenuItem value="Total">Total</MenuItem>
-                  <MenuItem value="Modif.">Modif.</MenuItem>
-                  <MenuItem value="Lecture">Lecture</MenuItem>
-                  <MenuItem value="Aucun">Aucun</MenuItem>
-                </Select>
-              </Box>
-              <Box>
-                <Select
-                  size="small"
-                  value={r.restaurant}
-                  onChange={(e) =>
-                    updateRolePermission(r.id, "restaurant", e.target.value)
-                  }
-                  sx={{ minWidth: 100 }}
-                >
-                  <MenuItem value="Total">Total</MenuItem>
-                  <MenuItem value="Modif.">Modif.</MenuItem>
-                  <MenuItem value="Lecture">Lecture</MenuItem>
-                  <MenuItem value="Aucun">Aucun</MenuItem>
-                </Select>
-              </Box>
-              <Box>
-                <Select
-                  size="small"
-                  value={r.stock}
-                  onChange={(e) =>
-                    updateRolePermission(r.id, "stock", e.target.value)
-                  }
-                  sx={{ minWidth: 100 }}
-                >
-                  <MenuItem value="Total">Total</MenuItem>
-                  <MenuItem value="Modif.">Modif.</MenuItem>
-                  <MenuItem value="Lecture">Lecture</MenuItem>
-                  <MenuItem value="Aucun">Aucun</MenuItem>
-                </Select>
-              </Box>
-              <Box>
-                <Select
-                  size="small"
-                  value={r.facturation}
-                  onChange={(e) =>
-                    updateRolePermission(r.id, "facturation", e.target.value)
-                  }
-                  sx={{ minWidth: 100 }}
-                >
-                  <MenuItem value="Total">Total</MenuItem>
-                  <MenuItem value="Modif.">Modif.</MenuItem>
-                  <MenuItem value="Création">Création</MenuItem>
-                  <MenuItem value="Lecture">Lecture</MenuItem>
-                  <MenuItem value="Aucun">Aucun</MenuItem>
-                </Select>
-              </Box>
-              <Box>
-                <Select
-                  size="small"
-                  value={r.rapports}
-                  onChange={(e) =>
-                    updateRolePermission(r.id, "rapports", e.target.value)
-                  }
-                  sx={{ minWidth: 100 }}
-                >
-                  <MenuItem value="Total">Total</MenuItem>
-                  <MenuItem value="Lecture">Lecture</MenuItem>
-                  <MenuItem value="Aucun">Aucun</MenuItem>
-                </Select>
-              </Box>
+              <Box><Chip size="small" label={r.hebergement} variant="outlined" /></Box>
+              <Box><Chip size="small" label={r.restaurant} variant="outlined" /></Box>
+              <Box><Chip size="small" label={r.stock} variant="outlined" /></Box>
+              <Box><Chip size="small" label={r.facturation} variant="outlined" /></Box>
+              <Box><Chip size="small" label={r.rapports} variant="outlined" /></Box>
             </Box>
           ))}
         </Paper>

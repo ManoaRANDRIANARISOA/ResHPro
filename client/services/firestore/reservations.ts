@@ -3,6 +3,7 @@ import { Reservation, Stay, getReservationStays, FactureLigne, isProformaDocumen
 import { toHotelYMD, addDaysToYMD, parseHotelYMDToNoon } from "@shared/hotelDates";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
 import { where, runTransaction, doc } from "firebase/firestore";
 import { db } from "@/services/firebase";
@@ -13,7 +14,14 @@ import { Chambre } from "@shared/api";
 import { TenantConfig, DEFAULT_HEBERGEMENT_TAXES, HebergementTaxe } from "@shared/tenant";
 
 export const reservationsKeys = {
-  all: ["reservations"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "reservations"),
+  restaurant: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "reservations", "restaurant"),
+  hebergement: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "reservations", "hebergement"),
+  today: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "reservations", "today"),
 };
 
 /**
@@ -110,8 +118,9 @@ export function isRoomReservedDuring(
 
 export function useRestoReservations() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: [...reservationsKeys.all, "restaurant"],
+    queryKey: reservationsKeys.restaurant(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       return fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "restaurant"));
@@ -122,8 +131,9 @@ export function useRestoReservations() {
 
 export function useHebergementReservations() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: [...reservationsKeys.all, "hebergement"],
+    queryKey: reservationsKeys.hebergement(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       return fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "hebergement"));
@@ -134,11 +144,12 @@ export function useHebergementReservations() {
 
 export function useTodayRestoReservations() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   
   return useQuery({
-    queryKey: [...reservationsKeys.all, "today"],
+    queryKey: reservationsKeys.today(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       const all = await fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "restaurant"));
@@ -151,6 +162,7 @@ export function useTodayRestoReservations() {
 export function useCreateRestoReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Pick<Reservation, "clientId" | "dateDebut" | "heure" | "nbPersonnes" | "tableId">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -163,8 +175,8 @@ export function useCreateRestoReservation() {
       return createDoc<Reservation>(tenantId, "reservations", r);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: reservationsKeys.all });
-      qc.invalidateQueries({ queryKey: ["tables"] });
+      qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "tables") });
     },
   });
 }
@@ -172,6 +184,7 @@ export function useCreateRestoReservation() {
 export function useUpdateRestoReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Reservation> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -179,13 +192,14 @@ export function useUpdateRestoReservation() {
       await updateTenantDoc(tenantId, "reservations", id, data);
       return { id, ...data };
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: reservationsKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useDeleteRestoReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -193,8 +207,8 @@ export function useDeleteRestoReservation() {
       return true;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: reservationsKeys.all });
-      qc.invalidateQueries({ queryKey: ["tables"] });
+      qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "tables") });
     },
   });
 }
@@ -573,6 +587,7 @@ export async function generateHebergementInvoice(
 export function useGenerateHebergementInvoice() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (
       args:
@@ -590,8 +605,8 @@ export function useGenerateHebergementInvoice() {
       return generateHebergementInvoice(tenantId, reservation, { stayIds, typeDocument });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: reservationsKeys.all });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }
@@ -621,8 +636,8 @@ export function useCreateHebergementReservation() {
       return created;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: reservationsKeys.all });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }
@@ -709,8 +724,8 @@ export function useUpdateHebergementReservation() {
       return { id, ...data };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: reservationsKeys.all });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }
@@ -718,18 +733,20 @@ export function useUpdateHebergementReservation() {
 export function useAssignTable() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ tableId, reservationId }: { tableId: string, reservationId: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return updateTenantDoc(tenantId, "reservations", reservationId, { tableId });
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: reservationsKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useDeleteHebergementReservation() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -758,8 +775,8 @@ export function useDeleteHebergementReservation() {
       return id;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: reservationsKeys.all });
-      qc.invalidateQueries({ queryKey: ["factures"] });
+      qc.invalidateQueries({ queryKey: reservationsKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "factures") });
     },
   });
 }

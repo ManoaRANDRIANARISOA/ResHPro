@@ -1,16 +1,20 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
 import { Client } from "@shared/api";
 
 export const clientsKeys = {
-  all: ["clients"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "clients"),
 };
 
 export function useClients() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: clientsKeys.all,
+    queryKey: clientsKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       return fetchCollection<Client>(tenantId, "clients");
@@ -22,6 +26,7 @@ export function useClients() {
 export function useCreateClient() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Client> & { nom: string; telephone?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -60,26 +65,28 @@ export function useCreateClient() {
         telephone: cleanTel || undefined,
       });
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: clientsKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: clientsKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useUpdateClient() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id, ...data }: Partial<Client> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       await updateTenantDoc(tenantId, "clients", id, data);
       return { id, ...data };
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: clientsKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: clientsKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useDeleteClient() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (clientId: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -97,6 +104,6 @@ export function useDeleteClient() {
       await deleteTenantDoc(tenantId, "clients", clientId);
       return clientId;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: clientsKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: clientsKeys.all(tenantId, user?.uid) }),
   });
 }

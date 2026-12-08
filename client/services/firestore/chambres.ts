@@ -1,11 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Chambre, ChambreMaintenance } from "@shared/api";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, createDoc, setDocWithId, deleteTenantDoc, updateTenantDoc } from "./utils";
 
 export const chambresKeys = {
-  all: ["chambres"] as const,
-  maintenance: ["roomMaintenance"] as const,
+  all: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "chambres"),
+  maintenance: (tenantId?: string | null, uid?: string | null) =>
+    tenantKey(tenantId, uid, "roomMaintenance"),
 };
 
 export function sortChambres(list: Chambre[]): Chambre[] {
@@ -21,8 +25,9 @@ export function sortChambres(list: Chambre[]): Chambre[] {
 
 export function useChambres() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: chambresKeys.all,
+    queryKey: chambresKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       const list = await fetchCollection<Chambre>(tenantId, "chambres");
@@ -35,18 +40,20 @@ export function useChambres() {
 export function useCreateChambre() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Omit<Chambre, "id" | "tenantId">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       return createDoc<Chambre>(tenantId, "chambres", payload);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: chambresKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: chambresKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useUpdateChambre() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Partial<Chambre> & { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -54,27 +61,29 @@ export function useUpdateChambre() {
       await updateTenantDoc(tenantId, "chambres", id, data);
       return { id, ...data };
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: chambresKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: chambresKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useDeleteChambre() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
       await deleteTenantDoc(tenantId, "chambres", id);
       return true;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: chambresKeys.all }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: chambresKeys.all(tenantId, user?.uid) }),
   });
 }
 
 export function useRoomMaintenance() {
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useQuery({
-    queryKey: chambresKeys.maintenance,
+    queryKey: chambresKeys.maintenance(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
       return fetchCollection<ChambreMaintenance>(tenantId, "chambresMaintenance");
@@ -86,6 +95,7 @@ export function useRoomMaintenance() {
 export function useAddRoomMaintenance() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (payload: Pick<ChambreMaintenance, "chambreId" | "dateDebut" | "dateFin" | "notes">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -99,8 +109,8 @@ export function useAddRoomMaintenance() {
       });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: chambresKeys.maintenance });
-      qc.invalidateQueries({ queryKey: chambresKeys.all });
+      qc.invalidateQueries({ queryKey: chambresKeys.maintenance(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: chambresKeys.all(tenantId, user?.uid) });
     },
   });
 }
@@ -108,6 +118,7 @@ export function useAddRoomMaintenance() {
 export function useRemoveRoomMaintenance() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: async (id: string) => {
       if (!tenantId) throw new Error("Tenant ID is required");
@@ -125,8 +136,8 @@ export function useRemoveRoomMaintenance() {
       return true;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: chambresKeys.maintenance });
-      qc.invalidateQueries({ queryKey: chambresKeys.all });
+      qc.invalidateQueries({ queryKey: chambresKeys.maintenance(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: chambresKeys.all(tenantId, user?.uid) });
     },
   });
 }

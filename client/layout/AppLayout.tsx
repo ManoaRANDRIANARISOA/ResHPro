@@ -44,10 +44,8 @@ import AccessTimeIcon from "@mui/icons-material/AccessTime";
 import AssessmentIcon from "@mui/icons-material/Assessment";
 import { Link, useLocation } from "react-router-dom";
 import { useRBAC } from "@/hooks/useRBAC";
-import { useAppDispatch } from "@/store";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
-import { useUsers } from "@/services/api";
 import { SubscriptionBanner } from "@/components/SubscriptionBanner";
 
 import MenuIcon from "@mui/icons-material/Menu";
@@ -84,29 +82,21 @@ const ROLE_BADGES: Record<string, { label: string; bg: string; color: string }> 
 export function AppLayout({ children }: PropsWithChildren) {
   const { menu, role } = useRBAC();
   const location = useLocation();
-  const dispatch = useAppDispatch();
   const { tenantId, publicConfig, logo } = useTenant();
   const { logout, user } = useAuth();
-  const { data: usersList } = useUsers();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
 
-  // Nom d'affichage de l'utilisateur connecté
+  // Nom d'affichage de l'utilisateur connecté (alimenté par AuthContext / Custom Claims)
   const userName = useMemo(() => {
     if (!user) return "Invité";
-    const matched = (usersList || []).find(
-      (u) =>
-        (user.email && (u.email?.toLowerCase() === user.email.toLowerCase() || u.login?.toLowerCase() === user.email.toLowerCase())) ||
-        (user.uid && u.id === user.uid)
-    );
-    if (matched?.nom) return matched.nom;
     if (user.displayName) return user.displayName;
     if (user.email) {
       const prefix = user.email.split("@")[0];
       return prefix.charAt(0).toUpperCase() + prefix.slice(1).replace(/[._]/g, " ");
     }
     return "Utilisateur";
-  }, [user, usersList]);
+  }, [user]);
 
   const userInitial = userName.charAt(0).toUpperCase();
   const roleBadge = (role && ROLE_BADGES[role.toLowerCase()]) || {
@@ -894,55 +884,5 @@ export function AppLayout({ children }: PropsWithChildren) {
         </DialogActions>
       </Dialog>
     </Box>
-  );
-}
-
-function RoleSwitcher({
-  value,
-  onChange,
-}: {
-  value: any;
-  onChange: (v: any) => void;
-}) {
-  const [anchor, setAnchor] = useState<null | HTMLElement>(null);
-  const roles = [
-    "admin",
-    "direction",
-    "dircom",
-    "resp_hebergement",
-    "reception",
-    "resp_resto",
-    "chef_salle",
-    "serveur",
-    "cuisine",
-    "bar",
-    "comptoir",
-    "economat",
-    "comptable",
-  ] as const;
-  return (
-    <>
-      <Button
-        variant="text"
-        onClick={(e) => setAnchor(e.currentTarget)}
-        sx={{ ml: 1, display:'none' }}
-      >
-        Rôle: {value}
-      </Button>
-      <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
-        {roles.map((r) => (
-          <MenuItem
-            key={r}
-            onClick={() => {
-              onChange(r as any);
-              setAnchor(null);
-            }}
-          >
-            {" "}
-            {r}{" "}
-          </MenuItem>
-        ))}
-      </Menu>
-    </>
   );
 }

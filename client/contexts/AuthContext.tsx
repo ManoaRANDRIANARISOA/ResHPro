@@ -1,9 +1,30 @@
-import { createContext, useContext, PropsWithChildren, useEffect, useState, useMemo, useCallback } from "react";
-import { useFirebaseAuth, signInWithEmailAndPassword, signOut, AuthUser, auth } from "@/services/firebase-auth";
-import { useAppDispatch, setRole } from "@/store";
-import { Role, normalizeRole } from "@/hooks/useRBAC";
+import {
+  createContext,
+  useContext,
+  PropsWithChildren,
+  useEffect,
+  useState,
+  useMemo,
+  useCallback,
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  useFirebaseAuth,
+  signInWithEmailAndPassword,
+  signOut,
+  AuthUser,
+  auth,
+} from "@/services/firebase-auth";
+import { normalizeRole } from "@/hooks/useRBAC";
 import { db } from "@/services/firebase";
-import { collection, query, where, onSnapshot } from "firebase/firestore";
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  terminate,
+  clearIndexedDbPersistence,
+} from "firebase/firestore";
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -15,12 +36,41 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
+function resolveLoginRedirectUrl(): string {
+  if (typeof window === "undefined") return "/";
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  if (parts.length > 0 && parts[0] !== "superadmin" && parts[0] !== "login") {
+    return `/${parts[0]}/login`;
+  }
+  return "/";
+}
+
 export function AuthProvider({ children }: PropsWithChildren) {
   const { user: rawUser, loading: authLoading } = useFirebaseAuth();
   const [syncedUser, setSyncedUser] = useState<AuthUser | null>(null);
-  const dispatch = useAppDispatch();
+  const queryClient = useQueryClient();
 
-  // Initialiser syncedUser dès que rawUser change
+  const logout = useCallback(async () => {
+    try {
+      await signOut(auth);
+    } catch (error) {
+      console.error("Logout signOut failed", error);
+    } finally {
+      setSyncedUser(null);
+      queryClient.clear();
+      try {
+        await terminate(db);
+        await clearIndexedDbPersistence(db);
+      } catch (persistErr) {
+        console.warn("Nettoyage IndexedDB Firestore:", persistErr);
+      }
+      if (typeof window !== "undefined") {
+        window.location.assign(resolveLoginRedirectUrl());
+      }
+    }
+  }, [queryClient]);
+
+  // Initialiser ou réinitialiser syncedUser proprement à chaque changement d'UID (E04)
   useEffect(() => {
     if (rawUser) {
       setSyncedUser((prev) => {
@@ -40,13 +90,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }, [rawUser]);
 
-  // Synchronisation dynamique en temps réel avec le document Firestore (tenants/{tenantId}/utilisateurs)
+  // Synchronisation en temps réel avec tenants/{tenantId}/utilisateurs + auto-logout si désactivé
   useEffect(() => {
-    const userToSync = syncedUser || rawUser;
-    if (!userToSync || !userToSync.email) return;
+    if (!rawUser || !rawUser.email) return;
 
-    // Déterminer le tenantId
-    let tenant = userToSync.tenantId;
+    let tenant = rawUser.tenantId;
     if (!tenant && typeof window !== "undefined") {
       const parts = window.location.pathname.split("/").filter(Boolean);
       if (parts.length > 0 && parts[0] !== "superadmin" && parts[0] !== "login") {
@@ -56,7 +104,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
     if (!tenant) return;
 
-    const email = userToSync.email.toLowerCase().trim();
+    const email = rawUser.email.toLowerCase().trim();
     const collRef = collection(db, `tenants/${tenant}/utilisateurs`);
     const q = query(collRef, where("login", "==", email));
 
@@ -64,20 +112,29 @@ export function AuthProvider({ children }: PropsWithChildren) {
       q,
       (snapshot) => {
         if (!snapshot.empty) {
-          const docData = snapshot.docs[0].data();
-          if (docData.role) {
-            const dynamicRole = normalizeRole(docData.role);
-            setSyncedUser((prev) => {
-              const base = prev || userToSync;
-              return {
-                ...base,
-                role: dynamicRole,
-                displayName: docData.nom || base.displayName,
-                statut: docData.statut || "Actif",
-              };
-            });
-            dispatch(setRole(dynamicRole));
+          const docData = snapshot.docs[0].data() as {
+            role?: string;
+            nom?: string;
+            statut?: string;
+          };
+          const userStatut = docData.statut || "Actif";
+
+          if (userStatut === "Inactif" || userStatut === "Suspendu") {
+            console.warn("Compte désactivé/suspendu détecté — déconnexion immédiate.");
+            void logout();
+            return;
           }
+
+          setSyncedUser((prev) => {
+            const base = prev && prev.uid === rawUser.uid ? prev : rawUser;
+            const nextRole = docData.role ? normalizeRole(docData.role) : base.role;
+            return {
+              ...base,
+              role: nextRole,
+              displayName: docData.nom || base.displayName,
+              statut: userStatut,
+            };
+          });
         }
       },
       (err) => {
@@ -86,23 +143,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
     );
 
     return () => unsubscribe();
-  }, [rawUser?.email, rawUser?.tenantId, dispatch]);
+  }, [rawUser?.uid, rawUser?.email, rawUser?.tenantId, logout]);
 
   const activeUser = syncedUser || rawUser;
-
-  // Synchronisation du rôle vers Redux
-  useEffect(() => {
-    if (activeUser && activeUser.role) {
-      dispatch(setRole(activeUser.role));
-    } else if (activeUser && activeUser.superAdmin) {
-      dispatch(setRole("admin"));
-    }
-  }, [activeUser?.role, activeUser?.superAdmin, dispatch]);
 
   const login = useCallback(async (email: string, password: string): Promise<boolean> => {
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
-      // Force refresh du token pour récupérer instantanément les derniers custom claims serveur
       if (cred.user) {
         await cred.user.getIdTokenResult(true);
       }
@@ -110,15 +157,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
     } catch (error) {
       console.error("Login failed", error);
       return false;
-    }
-  }, []);
-
-  const logout = useCallback(async () => {
-    try {
-      await signOut(auth);
-      setSyncedUser(null);
-    } catch (error) {
-      console.error("Logout failed", error);
     }
   }, []);
 
