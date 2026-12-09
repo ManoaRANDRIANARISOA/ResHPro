@@ -274,4 +274,40 @@ describe("Lot 3B — Concurrence (M08), Unités (M09) & Quotas Spark (M15)", () 
     expect(whereMock).toHaveBeenCalledWith("dateDebut", "<=", "2026-08-17T23:59:59.999Z");
     expect(todayResas.map((r) => r.id)).toEqual(["r1", "r2"]);
   });
+
+  it("Lot 5C : convertir 2 kg -> 2000 g sans variation physique réelle ne crée aucun faux mouvement Ajustement", async () => {
+    storeState.docs.set("tenants/t1/stock/prod-sucre", {
+      nom: "Sucre",
+      unite: "kg",
+      stock: 2,
+      stockTheorique: 2,
+      seuilMin: 0.5,
+      prixUnitaire: 4000,
+    });
+    storeState.docs.set("tenants/t1/fiches-techniques/ft-crepe", {
+      id: "ft-crepe",
+      menuItemId: "m-crepe",
+      portions: 1,
+      version: 1,
+      ingredients: [{ produitId: "prod-sucre", quantite: 0.1, unite: "kg" }],
+    });
+    fetchCollectionMock.mockResolvedValue([
+      { id: "ft-crepe", ...storeState.docs.get("tenants/t1/fiches-techniques/ft-crepe") },
+    ]);
+
+    await executeUpdateStockProduit("t1", {
+      id: "prod-sucre",
+      unite: "g",
+      stock: 2000,
+      confirmUnitConversion: true,
+    });
+
+    const updated = storeState.docs.get("tenants/t1/stock/prod-sucre");
+    expect(updated.unite).toBe("g");
+    expect(updated.stock).toBe(2000);
+    const ajustements = Array.from(storeState.docs.values()).filter(
+      (d) => d?.type === "Ajustement"
+    );
+    expect(ajustements).toHaveLength(0);
+  });
 });

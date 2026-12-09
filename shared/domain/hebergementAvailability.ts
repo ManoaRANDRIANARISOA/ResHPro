@@ -127,6 +127,7 @@ export function validateReservationStays(
     (r) =>
       r.type === "hebergement" &&
       r.statut !== "annulee" &&
+      r.statut !== "no_show" &&
       r.id !== options?.excludeReservationId
   );
 
@@ -169,6 +170,7 @@ export function validateReservationStays(
     const conflictingRes = activeReservations.find((res) => {
       const existingStays = getReservationStays(res);
       return existingStays.some((es: Stay) => {
+        if (es.statut === "annulee" || es.statut === "no_show") return false;
         if (es.chambreId !== stay.chambreId) return false;
         const exRange = getNormalizedStayRange(es.dateDebut, es.dateFin);
         if (!exRange) return false;

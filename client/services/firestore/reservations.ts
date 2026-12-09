@@ -686,19 +686,21 @@ export async function executeCreateHebergementReservation(
     ...(createdBy ? { createdBy } : {}),
   };
 
+  const isStayOrResActive = (st?: string) => st !== "annulee" && st !== "no_show";
   const stays = getReservationStays(r as Reservation);
-  const isActive = r.statut !== "annulee";
+  const isActive = isStayOrResActive(r.statut);
+  const activeStays = isActive ? stays.filter((s) => isStayOrResActive(s.statut)) : [];
 
-  if (isActive) {
+  if (isActive && activeStays.length > 0) {
     const [existingReservations, maintenances, rooms] = await Promise.all([
       fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "hebergement")),
       fetchCollection<ChambreMaintenance>(tenantId, "chambresMaintenance"),
       fetchCollection<Chambre>(tenantId, "chambres"),
     ]);
-    assertReservationStaysValid(stays, existingReservations, maintenances, rooms);
+    assertReservationStaysValid(activeStays, existingReservations, maintenances, rooms);
   }
 
-  const locks = isActive ? collectStaysRoomLockIds(stays) : [];
+  const locks = isActive ? collectStaysRoomLockIds(activeStays) : [];
   const newResRef = doc(getTenantCollection(tenantId, "reservations"));
   const nowIso = new Date().toISOString();
 
@@ -799,6 +801,7 @@ export async function executeUpdateHebergementReservation(
   const merged = { ...prev, ...data, id } as Reservation;
   const nextStays = getReservationStays(merged);
 
+  const isStayOrResActive = (st?: string) => st !== "annulee" && st !== "no_show";
   const datesOrRoomsChanged =
     data.stays !== undefined ||
     data.chambreIds !== undefined ||
@@ -806,26 +809,36 @@ export async function executeUpdateHebergementReservation(
     data.dateDebut !== undefined ||
     data.dateFin !== undefined ||
     data.chambresDetails !== undefined;
-  const reactivated = prev?.statut === "annulee" && merged.statut !== "annulee";
+  const reactivated = !isStayOrResActive(prev?.statut) && isStayOrResActive(merged.statut);
 
-  if (merged.statut !== "annulee" && (!prev || datesOrRoomsChanged || reactivated)) {
+  const activeNextStays = isStayOrResActive(merged.statut)
+    ? nextStays.filter((s) => isStayOrResActive(s.statut))
+    : [];
+  const activePrevStays =
+    prev && isStayOrResActive(prev.statut)
+      ? getReservationStays(prev).filter((s) => isStayOrResActive(s.statut))
+      : [];
+
+  if (
+    isStayOrResActive(merged.statut) &&
+    activeNextStays.length > 0 &&
+    (!prev || datesOrRoomsChanged || reactivated)
+  ) {
     const [existingReservations, maintenances, rooms] = await Promise.all([
       fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "hebergement")),
       fetchCollection<ChambreMaintenance>(tenantId, "chambresMaintenance"),
       fetchCollection<Chambre>(tenantId, "chambres"),
     ]);
     const prevRoomIds = new Set(prev ? getReservationStays(prev).map((s) => s.chambreId) : []);
-    const addingNewRoom = nextStays.some((s) => !prevRoomIds.has(s.chambreId));
-    assertReservationStaysValid(nextStays, existingReservations, maintenances, rooms, {
+    const addingNewRoom = activeNextStays.some((s) => !prevRoomIds.has(s.chambreId));
+    assertReservationStaysValid(activeNextStays, existingReservations, maintenances, rooms, {
       excludeReservationId: id,
       allowArchivedRooms: !addingNewRoom && !reactivated,
     });
   }
 
-  const oldLockDescriptors =
-    prev && prev.statut !== "annulee" ? collectStaysRoomLockIds(getReservationStays(prev)) : [];
-  const newLockDescriptors =
-    merged.statut !== "annulee" ? collectStaysRoomLockIds(nextStays) : [];
+  const oldLockDescriptors = collectStaysRoomLockIds(activePrevStays);
+  const newLockDescriptors = collectStaysRoomLockIds(activeNextStays);
 
   const allLockIds = Array.from(
     new Set([

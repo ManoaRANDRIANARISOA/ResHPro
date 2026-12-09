@@ -197,4 +197,63 @@ describe("shared/domain/hebergementAvailability — E20 & E26", () => {
     expect(ch101.dateFin).toBe("2026-05-15");
     expect(ch101.nuits).toBe(5);
   });
+
+  it("Lot 5C : ignore les réservations no_show et les séjours individuellement annulés / no_show", () => {
+    const existingWithNoShowAndCancelledStay: Reservation[] = [
+      {
+        id: "res-noshow",
+        type: "hebergement",
+        clientId: "c1",
+        chambreId: "ch-101",
+        dateDebut: "2026-05-10",
+        dateFin: "2026-05-12",
+        statut: "no_show",
+        gracePeriodMinutes: 0,
+      },
+      {
+        id: "res-partial-cancel",
+        type: "hebergement",
+        clientId: "c2",
+        chambreId: "ch-101",
+        dateDebut: "2026-05-14",
+        dateFin: "2026-05-16",
+        statut: "confirmee",
+        gracePeriodMinutes: 0,
+        stays: [
+          {
+            id: "s-cancel",
+            chambreId: "ch-101",
+            dateDebut: "2026-05-14",
+            dateFin: "2026-05-16",
+            nuits: 2,
+            statut: "annulee",
+          },
+          {
+            id: "s-keep",
+            chambreId: "ch-102",
+            dateDebut: "2026-05-14",
+            dateFin: "2026-05-16",
+            nuits: 2,
+            statut: "confirmee",
+          },
+        ],
+      },
+    ];
+
+    const onNoShowDates = validateReservationStays(
+      [{ chambreId: "ch-101", dateDebut: "2026-05-10", dateFin: "2026-05-12" }],
+      existingWithNoShowAndCancelledStay,
+      [],
+      [makeRoom()]
+    );
+    expect(onNoShowDates.ok).toBe(true);
+
+    const onCancelledStayDates = validateReservationStays(
+      [{ chambreId: "ch-101", dateDebut: "2026-05-14", dateFin: "2026-05-16" }],
+      existingWithNoShowAndCancelledStay,
+      [],
+      [makeRoom()]
+    );
+    expect(onCancelledStayDates.ok).toBe(true);
+  });
 });

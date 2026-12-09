@@ -36,10 +36,16 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
-function resolveLoginRedirectUrl(): string {
-  if (typeof window === "undefined") return "/";
-  const parts = window.location.pathname.split("/").filter(Boolean);
-  if (parts.length > 0 && parts[0] !== "superadmin" && parts[0] !== "login") {
+export function resolveLoginRedirectUrl(pathname?: string): string {
+  const path =
+    pathname ??
+    (typeof window !== "undefined" ? window.location.pathname : "");
+  if (!path) return "/";
+  const parts = path.split("/").filter(Boolean);
+  if (parts[0] === "superadmin") {
+    return "/superadmin";
+  }
+  if (parts.length > 0 && parts[0] !== "login") {
     return `/${parts[0]}/login`;
   }
   return "/";

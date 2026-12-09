@@ -17,7 +17,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useMemo, useState } from "react";
-import { useUsers, useCreateUser, useUpdateUser, useDeleteUser, useGenerateDefaultUsers } from "@/services/api";
+import { useUsers, useCreateUser, useUpdateUser, useDeleteUser } from "@/services/api";
 import { useTenant } from "@/contexts/TenantContext";
 import { normalizeRole, useRBAC } from "@/hooks/useRBAC";
 
@@ -172,7 +172,6 @@ export default function AdminPage() {
   const createUser = useCreateUser();
   const updateUser = useUpdateUser();
   const deleteUserMutation = useDeleteUser();
-  const generateDefaultUsers = useGenerateDefaultUsers();
   const users: User[] = useMemo(() => {
     // Adapter Utilisateur -> User (email = login, rôle affiché en libellé)
     const toLabel = (r: string) => {
@@ -413,13 +412,9 @@ export default function AdminPage() {
           
           <Box sx={{ flex: 1 }} />
           {users.length === 0 && (
-            <Button 
-              variant="outlined" 
-              onClick={() => generateDefaultUsers.mutate()} 
-              disabled={generateDefaultUsers.isPending}
-            >
-              Générer comptes par défaut
-            </Button>
+            <Alert severity="info" sx={{ py: 0.25, px: 1.5 }}>
+              Aucun compte trouvé — créez vos utilisateurs via « Nouvel utilisateur » (/api/users).
+            </Alert>
           )}
           <Button startIcon={<Add />} variant="contained" onClick={openCreateModal}>
             Nouvel utilisateur

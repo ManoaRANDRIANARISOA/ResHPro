@@ -102,17 +102,22 @@ function hasTenantPermission(req: AuthenticatedRequest, tenantId: string): boole
 function canMutateTargetClaims(
   req: AuthenticatedRequest,
   targetClaims: Record<string, unknown> | undefined,
-  tenantId: string
+  tenantId: string,
+  targetDocExists = false
 ): boolean {
-  if (!targetClaims) return true;
-  if (targetClaims.superAdmin === true && req.user?.superAdmin !== true) {
+  if (req.user?.superAdmin === true) return true;
+  if (targetClaims?.superAdmin === true) {
     return false;
   }
-  if (
-    typeof targetClaims.tenantId === "string" &&
-    targetClaims.tenantId.length > 0 &&
-    targetClaims.tenantId !== tenantId
-  ) {
+  const claimTenant =
+    typeof targetClaims?.tenantId === "string" && targetClaims.tenantId.length > 0
+      ? targetClaims.tenantId
+      : null;
+  if (claimTenant && claimTenant !== tenantId) {
+    return false;
+  }
+  // Lot 5C : si la cible Auth n'a aucun claim tenantId, exiger la présence du profil dans tenants/{tenantId}/utilisateurs
+  if (!claimTenant && !targetDocExists) {
     return false;
   }
   return true;
@@ -313,7 +318,7 @@ router.put("/:id", requireAdmin, async (req: AuthenticatedRequest, res: Response
         string,
         unknown
       >;
-      if (!canMutateTargetClaims(req, existingClaims, tenantId)) {
+      if (!canMutateTargetClaims(req, existingClaims, tenantId, docSnap.exists)) {
         return res.status(403).json({
           success: false,
           error: "Accès interdit : compte cible hors périmètre locataire",
@@ -465,7 +470,7 @@ router.delete(
 
       if (authUser) {
         const claims = (authUser.customClaims || {}) as Record<string, unknown>;
-        if (!canMutateTargetClaims(req, claims, tenantId)) {
+        if (!canMutateTargetClaims(req, claims, tenantId, docSnap.exists)) {
           return res.status(403).json({
             success: false,
             error: "Accès interdit : compte cible hors périmètre locataire",

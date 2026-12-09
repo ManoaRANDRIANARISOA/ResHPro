@@ -53,8 +53,9 @@ service cloud.firestore {
     // resp_hebergement limité aux champs tarifs/chambres sur update existant (Tarifs.tsx)
     match /tenants/{tenantId}/config/{doc} {
       allow read: if inTenant(tenantId);
-      allow create, delete: if isSuperAdmin()
+      allow create: if isSuperAdmin()
         || (inTenant(tenantId) && hasRole(['admin', 'direction']) && !configWritesProtectedFields());
+      allow delete: if isSuperAdmin();
       allow update: if isSuperAdmin()
         || (inTenant(tenantId) && hasRole(['admin', 'direction']) && !configWritesProtectedFields())
         || (
@@ -89,7 +90,7 @@ service cloud.firestore {
           || request.auth.uid == userId
         )
       );
-      allow write: if isSuperAdmin() || (inTenant(tenantId) && hasRole(['admin']));
+      allow write: if isSuperAdmin();
     }
 
     // RH & Paie (données sensibles salaires / bulletins)
@@ -117,8 +118,13 @@ service cloud.firestore {
     // Facturation, Paiements append-only & Compteurs fiscaux séquentiels
     match /tenants/{tenantId}/factures/{docId} {
       allow read: if inTenant(tenantId);
-      allow write: if inTenant(tenantId)
+      allow create, update: if inTenant(tenantId)
         && hasRole(['admin', 'direction', 'comptable', 'comptoir', 'reception', 'resp_hebergement', 'resp_resto', 'dircom']);
+      allow delete: if isSuperAdmin()
+        || (inTenant(tenantId)
+            && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto', 'dircom'])
+            && (resource.data.get('typeDocument', '') in ['proforma', 'devis']
+                || resource.data.get('numero', '').matches('^PRO-.*')));
     }
     match /tenants/{tenantId}/paiements/{paiementId} {
       allow read: if isSuperAdmin()
@@ -135,8 +141,9 @@ service cloud.firestore {
       allow update, delete: if isSuperAdmin();
     }
     match /tenants/{tenantId}/counters/{docId} {
-      allow read, write: if inTenant(tenantId)
+      allow read, create, update: if inTenant(tenantId)
         && hasRole(['admin', 'direction', 'comptable', 'comptoir', 'reception', 'resp_hebergement', 'resp_resto', 'dircom']);
+      allow delete: if isSuperAdmin();
     }
 
     // Hébergement & Clients
@@ -161,8 +168,10 @@ service cloud.firestore {
     }
     match /tenants/{tenantId}/clients/{docId} {
       allow read: if inTenant(tenantId)
-        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'economat', 'dircom', 'resp_resto', 'comptable']);
-      allow write: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'economat', 'dircom', 'resp_resto', 'comptable', 'chef_salle', 'serveur', 'comptoir']);
+      allow create, update: if inTenant(tenantId)
+        && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'dircom', 'resp_resto', 'chef_salle', 'comptoir']);
+      allow delete: if inTenant(tenantId)
         && hasRole(['admin', 'direction', 'resp_hebergement', 'reception', 'dircom']);
     }
 
@@ -203,7 +212,7 @@ service cloud.firestore {
     match /tenants/{tenantId}/mouvements-stock/{docId} {
       allow read, create: if isSuperAdmin()
         || (inTenant(tenantId)
-            && hasRole(['admin', 'direction', 'economat', 'resp_resto', 'cuisine', 'bar', 'comptoir', 'comptable', 'resp_hebergement']));
+            && hasRole(['admin', 'direction', 'economat', 'resp_resto', 'cuisine', 'bar', 'comptoir', 'comptable', 'resp_hebergement', 'serveur', 'chef_salle', 'reception', 'dircom']));
       allow update, delete: if isSuperAdmin();
     }
 

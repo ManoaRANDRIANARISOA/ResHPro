@@ -324,4 +324,55 @@ describe("server/routes/users (C01 & M04)", () => {
       "tenants/tenant-a/utilisateurs/doc-legacy-2"
     );
   });
+
+  it("Lot 5C : refuse 403 un compte Auth sans claim tenantId absent de Firestore, mais autorise un profil legacy présent dans le tenant", async () => {
+    // 1. Cible sans claim tenantId ET absente de tenants/tenant-a/utilisateurs -> 403 en PUT et DELETE
+    getUserMock.mockResolvedValue({
+      uid: "orphan-uid",
+      customClaims: {},
+    });
+
+    const putForbidden = await requestJson(
+      server!,
+      "PUT",
+      "/api/users/orphan-uid",
+      "admin-token",
+      { tenantId: "tenant-a", role: "reception" }
+    );
+    expect(putForbidden.status).toBe(403);
+    expect(updateUserMock).not.toHaveBeenCalled();
+
+    const deleteForbidden = await requestJson(
+      server!,
+      "DELETE",
+      "/api/users/orphan-uid?tenantId=tenant-a",
+      "admin-token"
+    );
+    expect(deleteForbidden.status).toBe(403);
+    expect(deleteUserMock).not.toHaveBeenCalled();
+
+    // 2. Profil legacy Oka Lodge sans claim tenantId MAIS présent dans tenants/tenant-a/utilisateurs -> autorisé
+    firestoreDocs.set("tenants/tenant-a/utilisateurs/legacy-oka-uid", {
+      authUid: "legacy-oka-uid",
+      login: "legacy@okalodge.mg",
+      role: "reception",
+    });
+    getUserMock.mockResolvedValueOnce({
+      uid: "legacy-oka-uid",
+      customClaims: {},
+    });
+
+    const putAllowed = await requestJson(
+      server!,
+      "PUT",
+      "/api/users/legacy-oka-uid",
+      "admin-token",
+      { tenantId: "tenant-a", role: "comptoir" }
+    );
+    expect(putAllowed.status).toBe(200);
+    expect(setCustomUserClaimsMock).toHaveBeenCalledWith(
+      "legacy-oka-uid",
+      expect.objectContaining({ tenantId: "tenant-a", role: "comptoir" })
+    );
+  });
 });

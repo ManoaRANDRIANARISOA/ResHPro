@@ -491,4 +491,95 @@ describe("firestore.rules — Isolation multi-tenant & RBAC (C03, ADR-002)", () 
     await assertSucceeds(updateDoc(doc(superDb, payPath), { note: "Audit OK" }));
     await assertSucceeds(deleteDoc(doc(superDb, payPath)));
   });
+
+  it("Lot 5C : autorise serveur sur mouvements-stock, resto sur clients, bloque delete counters/factures officielles & écriture directe utilisateurs", async () => {
+    const serveurADb = testEnv
+      .authenticatedContext("u-srv", {
+        tenantId: "tenant-a",
+        role: "serveur",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const chefSalleADb = testEnv
+      .authenticatedContext("u-chef", {
+        tenantId: "tenant-a",
+        role: "chef_salle",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const adminADb = testEnv
+      .authenticatedContext("u-admin", {
+        tenantId: "tenant-a",
+        role: "admin",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const superDb = testEnv
+      .authenticatedContext("sa-1", { superAdmin: true })
+      .firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "tenants/tenant-a/counters/factures_2026"), { current: 1 });
+      await setDoc(doc(db, "tenants/tenant-a/factures/pro-1"), {
+        numero: "PRO-2026-0001",
+        typeDocument: "proforma",
+        totalTTC: 50000,
+      });
+      await setDoc(doc(db, "tenants/tenant-a/factures/off-legacy-1"), {
+        numero: "OKA-2026-0001",
+        totalTTC: 90000,
+      });
+    });
+
+    // 1. serveur peut créer dans mouvements-stock (useMarkServed / facturation salle)
+    await assertSucceeds(
+      setDoc(doc(serveurADb, "tenants/tenant-a/mouvements-stock/mvt-srv-1"), {
+        produitId: "prod-1",
+        type: "Consommation",
+        quantite: 1,
+        delta: -1,
+      })
+    );
+
+    // 2. chef_salle peut créer/lire/modifier un client (Plan.tsx) et serveur peut lire
+    await assertSucceeds(
+      setDoc(doc(chefSalleADb, "tenants/tenant-a/clients/cli-resto-1"), {
+        nom: "Client Table 4",
+      })
+    );
+    await assertSucceeds(
+      getDoc(doc(serveurADb, "tenants/tenant-a/clients/cli-resto-1"))
+    );
+
+    // 3. counters : admin ne peut pas supprimer un compteur fiscal
+    await assertFails(
+      deleteDoc(doc(adminADb, "tenants/tenant-a/counters/factures_2026"))
+    );
+    await assertSucceeds(
+      updateDoc(doc(adminADb, "tenants/tenant-a/counters/factures_2026"), { current: 2 })
+    );
+
+    // 4. factures : admin ne peut pas supprimer une facture officielle (avec ou sans typeDocument), mais peut supprimer une proforma PRO-*
+    await assertFails(deleteDoc(doc(adminADb, "tenants/tenant-a/factures/f1")));
+    await assertFails(deleteDoc(doc(adminADb, "tenants/tenant-a/factures/off-legacy-1")));
+    await assertSucceeds(deleteDoc(doc(adminADb, "tenants/tenant-a/factures/pro-1")));
+
+    // 5. config/{doc} : admin ne peut pas delete
+    await assertFails(deleteDoc(doc(adminADb, "tenants/tenant-a/config/main")));
+
+    // 6. utilisateurs/{userId} : écriture directe refusée même à admin (doit passer par /api/users), autorisée à superAdmin
+    await assertFails(
+      setDoc(doc(adminADb, "tenants/tenant-a/utilisateurs/bypass-user"), {
+        login: "bypass@a.com",
+        role: "admin",
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(superDb, "tenants/tenant-a/utilisateurs/sa-seeded"), {
+        login: "sa@a.com",
+        role: "admin",
+      })
+    );
+  });
 });

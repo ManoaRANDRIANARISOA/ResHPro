@@ -263,10 +263,8 @@ router.post(
         },
         modules: {
           ...modules,
-          fichesTechniques: true,
-          analyseEcarts: true,
-          iaPredicitions: false,
-          multiSite: false,
+          iaPredicitions: modules.iaPredicitions ?? false,
+          multiSite: modules.multiSite ?? false,
         },
         invoicePrefix,
         breakfastPrice: 15000,

@@ -135,8 +135,8 @@ export async function executeUpdateStockProduit(
       referencingFiches = [];
     }
 
+    const conv = getUnitConversionFactor(current.unite, data.unite);
     if (referencingFiches.length > 0) {
-      const conv = getUnitConversionFactor(current.unite, data.unite);
       if (!conv.compatible || conv.factor === null) {
         throw new Error(
           `Changement d'unité impossible (${current.unite} → ${data.unite}) : ce produit est référencé dans ${referencingFiches.length} fiche(s) technique(s). Archivez-le ou mettez à jour les recettes manuellement.`
@@ -148,6 +148,8 @@ export async function executeUpdateStockProduit(
           `Confirmation requise pour convertir les quantités (${current.unite} → ${data.unite}) sur ${referencingFiches.length} fiche(s) technique(s).`
         );
       }
+    } else if (conv.compatible && conv.factor !== null) {
+      unitFactor = conv.factor;
     }
   }
 
@@ -193,12 +195,19 @@ export async function executeUpdateStockProduit(
     }
 
     const oldPhysical = Number(latestCurrent.stock ?? 0);
+    const expectedOldPhysicalInNewUnit =
+      isUnitChanging && unitFactor !== 1
+        ? Math.round(oldPhysical * unitFactor * 1_000_000) / 1_000_000
+        : oldPhysical;
     const nextPhysical =
-      updateFields.stock !== undefined ? Number(updateFields.stock) : oldPhysical;
+      updateFields.stock !== undefined
+        ? Number(updateFields.stock)
+        : expectedOldPhysicalInNewUnit;
+    const physicalDelta = nextPhysical - expectedOldPhysicalInNewUnit;
     const physicalChanged =
       updateFields.stock !== undefined &&
       Number.isFinite(nextPhysical) &&
-      nextPhysical !== oldPhysical;
+      Math.abs(physicalDelta) > 1e-6;
 
     if (physicalChanged) {
       updateFields.dernierInventaire = nowIso;
@@ -206,7 +215,7 @@ export async function executeUpdateStockProduit(
 
     tx.update(stockRef, cleanData(updateFields));
 
-    if (isUnitChanging && unitFactor !== 1 && data.unite) {
+    if (isUnitChanging && unitFactor !== 1 && data.unite && referencingFiches.length > 0) {
       for (const { ref, snap, fallback } of ficheSnaps) {
         const ficheData = snap.exists() ? (snap.data() as FicheTechnique) : fallback;
         const nextIngredients = (ficheData.ingredients || []).map((ing) =>
@@ -229,8 +238,7 @@ export async function executeUpdateStockProduit(
       }
     }
 
-    if (physicalChanged && nextPhysical !== oldPhysical) {
-      const delta = nextPhysical - oldPhysical;
+    if (physicalChanged) {
       const mvtRef = doc(getTenantCollection(tenantId, MOUVEMENTS_STOCK_COLLECTION));
       tx.set(
         mvtRef,
@@ -240,8 +248,8 @@ export async function executeUpdateStockProduit(
             produitNom: updateFields.nom || latestCurrent.nom,
             unite: updateFields.unite || latestCurrent.unite,
             type: "Ajustement",
-            quantite: Math.abs(delta),
-            delta,
+            quantite: Math.abs(physicalDelta),
+            delta: physicalDelta,
             note: "Ajustement / inventaire physique",
             userId,
             date: nowIso,

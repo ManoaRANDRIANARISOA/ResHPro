@@ -256,4 +256,82 @@ describe("client/services/firestore/reservations — Verrous roomLocks & Atomici
       Array.from(storeState.docs.keys()).filter((k) => k.startsWith("tenants/t1/factures/"))
     ).toHaveLength(0);
   });
+
+  it("Lot 5C : libère les roomLocks sur statut no_show et sur séjour individuellement annulé, permettant une nouvelle réservation", async () => {
+    const multiStayRes = await executeCreateHebergementReservation("t1", {
+      clientId: "cli-1",
+      chambreId: "ch-101",
+      chambreIds: ["ch-101", "ch-102"],
+      dateDebut: "2026-08-01T00:00:00.000Z",
+      dateFin: "2026-08-03T00:00:00.000Z",
+      statut: "confirmee",
+      stays: [
+        {
+          id: "stay-a",
+          chambreId: "ch-101",
+          dateDebut: "2026-08-01",
+          dateFin: "2026-08-03",
+          nuits: 2,
+          statut: "confirmee",
+        },
+        {
+          id: "stay-b",
+          chambreId: "ch-102",
+          dateDebut: "2026-08-01",
+          dateFin: "2026-08-03",
+          nuits: 2,
+          statut: "confirmee",
+        },
+      ],
+    });
+
+    expect(storeState.docs.has("tenants/t1/roomLocks/ch-101_2026-08-01")).toBe(true);
+    expect(storeState.docs.has("tenants/t1/roomLocks/ch-102_2026-08-01")).toBe(true);
+
+    // Annulation du séjour 1 seul (stay-a) -> libère ch-101 mais garde ch-102 verrouillé
+    await executeUpdateHebergementReservation("t1", {
+      id: multiStayRes.id,
+      stays: [
+        {
+          id: "stay-a",
+          chambreId: "ch-101",
+          dateDebut: "2026-08-01",
+          dateFin: "2026-08-03",
+          nuits: 2,
+          statut: "annulee",
+        },
+        {
+          id: "stay-b",
+          chambreId: "ch-102",
+          dateDebut: "2026-08-01",
+          dateFin: "2026-08-03",
+          nuits: 2,
+          statut: "confirmee",
+        },
+      ],
+    });
+    expect(storeState.docs.has("tenants/t1/roomLocks/ch-101_2026-08-01")).toBe(false);
+    expect(storeState.docs.has("tenants/t1/roomLocks/ch-102_2026-08-01")).toBe(true);
+
+    // Passage en no_show global -> libère ch-102 immédiatement
+    await executeUpdateHebergementReservation("t1", {
+      id: multiStayRes.id,
+      statut: "no_show",
+    });
+    expect(storeState.docs.has("tenants/t1/roomLocks/ch-102_2026-08-01")).toBe(false);
+
+    // Une nouvelle réservation sur ch-101 aux mêmes dates est immédiatement possible
+    const rebook = await executeCreateHebergementReservation("t1", {
+      clientId: "cli-2",
+      chambreId: "ch-101",
+      chambreIds: ["ch-101"],
+      dateDebut: "2026-08-01",
+      dateFin: "2026-08-03",
+      statut: "confirmee",
+    });
+    expect(rebook.id).toBeTruthy();
+    expect(storeState.docs.get("tenants/t1/roomLocks/ch-101_2026-08-01")?.reservationId).toBe(
+      rebook.id
+    );
+  });
 });

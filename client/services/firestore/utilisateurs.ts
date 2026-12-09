@@ -179,24 +179,11 @@ export function useDeleteUser() {
 }
 
 export function useGenerateDefaultUsers() {
-  const qc = useQueryClient();
-  const { tenantId } = useTenant();
-  const { user } = useAuth();
   return useMutation({
     mutationFn: async () => {
-      if (!tenantId) throw new Error("Tenant ID is required");
-      const seeded: Utilisateur[] = [];
-      const defaults = DEFAULT_USERS(tenantId);
-      for (const u of defaults) {
-        try {
-          const created = await createDoc<Utilisateur>(tenantId, "utilisateurs", u);
-          seeded.push(created);
-        } catch (e) {
-          console.error("Generate default user error", e);
-        }
-      }
-      return seeded;
+      throw new Error(
+        "La création directe de comptes dans Firestore est désactivée pour sécurité (Lot 5C). Utilisez le bouton « Nouvel utilisateur » (/api/users)."
+      );
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: usersKeys.all(tenantId, user?.uid) }),
   });
 }
