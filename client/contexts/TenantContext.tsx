@@ -96,8 +96,8 @@ export function TenantProvider({ children }: PropsWithChildren) {
       const result = await loadTenant();
       if (cancelled || !result) return;
       if ("nextPublic" in result) {
-        setPublicConfig(result.nextPublic);
-        setConfig(result.nextConfig);
+        setPublicConfig(result.nextPublic ?? null);
+        setConfig(result.nextConfig ?? null);
         setError(result.nextError ?? null);
       }
       setIsLoading(false);
@@ -111,8 +111,8 @@ export function TenantProvider({ children }: PropsWithChildren) {
   const refreshConfig = useCallback(async () => {
     const result = await loadTenant();
     if (result && "nextPublic" in result) {
-      setPublicConfig(result.nextPublic);
-      setConfig(result.nextConfig);
+      setPublicConfig(result.nextPublic ?? null);
+      setConfig(result.nextConfig ?? null);
       setError(result.nextError ?? null);
     }
     setIsLoading(false);

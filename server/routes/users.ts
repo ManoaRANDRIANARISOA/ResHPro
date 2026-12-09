@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Router, Response } from "express";
 import type { UserRecord } from "firebase-admin/auth";
 import { z } from "zod";
@@ -236,9 +237,13 @@ router.post("/", requireAdmin, async (req: AuthenticatedRequest, res: Response) 
       user: { id: userRecord.uid, ...userProfile },
     });
   } catch (error: unknown) {
-    console.error("Erreur création utilisateur:", error);
-    const message = error instanceof Error ? error.message : "Erreur interne du serveur";
-    return res.status(500).json({ success: false, error: message });
+    const requestId = randomUUID();
+    console.error(`Erreur création utilisateur [requestId=${requestId}]:`, error);
+    return res.status(500).json({
+      success: false,
+      error: "Erreur interne du serveur",
+      requestId,
+    });
   }
 });
 
@@ -399,9 +404,13 @@ router.put("/:id", requireAdmin, async (req: AuthenticatedRequest, res: Response
 
     return res.json({ success: true, user: { id, ...userProfile } });
   } catch (error: unknown) {
-    console.error("Erreur modification utilisateur:", error);
-    const message = error instanceof Error ? error.message : "Erreur interne du serveur";
-    return res.status(500).json({ success: false, error: message });
+    const requestId = randomUUID();
+    console.error(`Erreur modification utilisateur [requestId=${requestId}]:`, error);
+    return res.status(500).json({
+      success: false,
+      error: "Erreur interne du serveur",
+      requestId,
+    });
   }
 });
 
@@ -475,9 +484,13 @@ router.delete(
       await userDocRef.delete();
       return res.json({ success: true });
     } catch (error: unknown) {
-      console.error("Erreur suppression utilisateur:", error);
-      const message = error instanceof Error ? error.message : "Erreur interne du serveur";
-      return res.status(500).json({ success: false, error: message });
+      const requestId = randomUUID();
+      console.error(`Erreur suppression utilisateur [requestId=${requestId}]:`, error);
+      return res.status(500).json({
+        success: false,
+        error: "Erreur interne du serveur",
+        requestId,
+      });
     }
   }
 );

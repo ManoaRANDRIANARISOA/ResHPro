@@ -33,15 +33,23 @@ async function main() {
     const localExportRaw = fs.readFileSync("./oka-lodge-export.json", "utf-8");
     const localData = JSON.parse(localExportRaw);
 
-    console.log("--- STATS (Live vs Local Export) ---");
+    console.log("--- STATS (Live vs Local Export — compteurs & clés uniquement, sans PII) ---");
     const collections = new Set([...Object.keys(liveData || {}), ...Object.keys(localData || {})]);
     
     let hasDifferences = false;
     for (const coll of collections) {
-      const liveCount = liveData[coll] ? (Array.isArray(liveData[coll]) ? liveData[coll].length : Object.keys(liveData[coll]).length) : 0;
-      const localCount = localData[coll] ? (Array.isArray(localData[coll]) ? localData[coll].length : Object.keys(localData[coll]).length) : 0;
-      
-      console.log(`Collection '${coll}': Live: ${liveCount}, Local: ${localCount}`);
+      const liveItems = liveData?.[coll];
+      const localItems = localData?.[coll];
+      const liveCount = liveItems ? (Array.isArray(liveItems) ? liveItems.length : Object.keys(liveItems).length) : 0;
+      const localCount = localItems ? (Array.isArray(localItems) ? localItems.length : Object.keys(localItems).length) : 0;
+      const sampleObj = Array.isArray(liveItems)
+        ? liveItems[0]
+        : liveItems && typeof liveItems === "object"
+          ? Object.values(liveItems)[0]
+          : null;
+      const schemaKeys = sampleObj && typeof sampleObj === "object" ? Object.keys(sampleObj).sort().join(",") : "—";
+
+      console.log(`Collection '${coll}': Live=${liveCount}, Local=${localCount}, Clés=[${schemaKeys}]`);
       
       if (liveCount !== localCount) {
         hasDifferences = true;
@@ -49,8 +57,7 @@ async function main() {
     }
 
     if (hasDifferences) {
-      console.log("\n⚠️ DIFFERENCES FOUND! Exporting live data to live-export.json");
-      fs.writeFileSync("live-export.json", JSON.stringify(liveData, null, 2));
+      console.log("\n⚠️ DIFFERENCES FOUND in collection counts (aucun export PII écrit sur disque).");
     } else {
       console.log("\n✅ Data appears identical in size. The local oka-lodge-export.json is sufficient.");
     }

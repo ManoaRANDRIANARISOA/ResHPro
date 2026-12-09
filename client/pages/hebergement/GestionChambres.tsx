@@ -73,6 +73,7 @@ import {
   isRoomReservedDuring,
   findPotentialDuplicateClients,
 } from "@/services/api";
+import { consolidateRoomStays } from "@shared/domain/hebergementAvailability";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRBAC } from "@/hooks/useRBAC";
@@ -159,35 +160,6 @@ function Legend({ color, label }: { color: string; label: string }) {
       <Typography variant="caption">{label}</Typography>
     </Stack>
   );
-}
-
-/**
- * Fusionne les segments consécutifs d'une même chambre pour un affichage limpide et concis.
- */
-function consolidateRoomStays(stays: Stay[]): Stay[] {
-  if (!stays || stays.length <= 1) return stays || [];
-
-  const sorted = [...stays].sort((a, b) => {
-    if (a.chambreId !== b.chambreId) return a.chambreId.localeCompare(b.chambreId);
-    return toHotelYMD(a.dateDebut).localeCompare(toHotelYMD(b.dateDebut));
-  });
-
-  const merged: Stay[] = [];
-  for (const s of sorted) {
-    const last = merged[merged.length - 1];
-    if (
-      last &&
-      last.chambreId === s.chambreId &&
-      toHotelYMD(last.dateFin) === toHotelYMD(s.dateDebut)
-    ) {
-      last.dateFin = s.dateFin;
-      last.nuits = diffNightsYMD(toHotelYMD(last.dateDebut), toHotelYMD(last.dateFin));
-    } else {
-      merged.push({ ...s });
-    }
-  }
-
-  return merged;
 }
 
 export default function GestionChambres() {

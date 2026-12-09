@@ -94,7 +94,6 @@ import {
   FactureLigne,
   Client,
   Paiement,
-  TypePaiement,
   isProformaDocument,
   isReservationUninvoiced,
   getActiveProforma,
@@ -103,7 +102,9 @@ import { toHotelYMD } from "@shared/hotelDates";
 import {
   computeFacturePaymentSummary,
   computeTreasuryFlowsForPeriod,
+  PaiementInput,
 } from "@shared/domain/paiements";
+import { PaiementModal } from "@/components/financier/PaiementModal";
 import { exportToCSV, exportToPDF, printFacturePro } from "@/lib/export";
 import {
   ResponsiveContainer,
@@ -551,80 +552,20 @@ export default function Financier() {
     [selected, selectedFacturePaiements]
   );
 
-  // État modale Encaissement / Remboursement (E13)
+  // État modale Encaissement / Remboursement (E13 / M13)
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
-  const [paymentForm, setPaymentForm] = useState<{
-    type: TypePaiement;
-    montant: string;
-    modePaiement: string;
-    dateYMD: string;
-    reference: string;
-    note: string;
-  }>({
-    type: "reglement",
-    montant: "",
-    modePaiement: "especes",
-    dateYMD: toHotelYMD(new Date()),
-    reference: "",
-    note: "",
-  });
 
-  function openPaymentModal(target: Facture) {
-    const summary = computeFacturePaymentSummary(
-      target,
-      paiementsByFactureId.get(target.id) || []
-    );
-    const defaultType: TypePaiement =
-      target.statut === "annulee"
-        ? "remboursement"
-        : isProformaDocument(target)
-          ? "acompte"
-          : summary.resteAPayer > 0
-            ? "reglement"
-            : "remboursement";
-    const defaultAmount =
-      defaultType === "remboursement"
-        ? summary.netEncaisse
-        : summary.resteAPayer > 0
-          ? summary.resteAPayer
-          : target.totalTTC;
-
-    setPaymentForm({
-      type: defaultType,
-      montant: defaultAmount > 0 ? String(defaultAmount) : "",
-      modePaiement: target.modePaiement || "especes",
-      dateYMD: toHotelYMD(new Date()),
-      reference: "",
-      note: "",
-    });
-    setPaymentModalOpen(true);
-  }
-
-  async function handleSubmitPaiement() {
-    if (!selected) return;
-    const numericAmount = Number(paymentForm.montant);
+  async function handleSubmitPaiement(payload: PaiementInput) {
     try {
-      const res = await recordPaiement.mutateAsync({
-        factureId: selected.id,
-        factureNumero: selected.numero,
-        reservationId: selected.reservationId,
-        clientId: selected.clientId,
-        clientNom: selected.clientNom,
-        type: paymentForm.type,
-        montant: numericAmount,
-        modePaiement: paymentForm.modePaiement,
-        datePaiement: paymentForm.dateYMD,
-        reference: paymentForm.reference.trim() || undefined,
-        note: paymentForm.note.trim() || undefined,
-      });
+      const res = await recordPaiement.mutateAsync(payload);
       setPaymentModalOpen(false);
       showToast({
         severity: "success",
         title:
-          paymentForm.type === "remboursement"
+          payload.type === "remboursement"
             ? "Remboursement enregistré"
             : "Encaissement enregistré",
-        description: `${numericAmount.toLocaleString("fr-FR")} Ar · Net encaissé : ${res.montantPaye.toLocaleString("fr-FR")} Ar.`,
+        description: `${payload.montant.toLocaleString("fr-FR")} Ar · Net encaissé : ${res.montantPaye.toLocaleString("fr-FR")} Ar.`,
       });
     } catch (err: any) {
       showToast({
@@ -2556,7 +2497,7 @@ export default function Financier() {
                         variant="outlined"
                         color="primary"
                         startIcon={<AccountBalanceWallet />}
-                        onClick={() => openPaymentModal(selected)}
+                        onClick={() => setPaymentModalOpen(true)}
                         sx={{ fontWeight: 700 }}
                       >
                         Encaisser / Rembourser
@@ -3772,145 +3713,15 @@ export default function Financier() {
         </DialogActions>
       </Dialog>
 
-      {/* MODALE ENCAISSEMENT / REMBOURSEMENT (E13) */}
-      <Dialog
-        open={paymentModalOpen && !!selected}
+      {/* MODALE ENCAISSEMENT / REMBOURSEMENT (E13 / M13) */}
+      <PaiementModal
+        open={paymentModalOpen}
+        facture={selected}
+        summary={selectedPaymentSummary}
+        isPending={recordPaiement.isPending}
         onClose={() => setPaymentModalOpen(false)}
-        maxWidth="xs"
-        fullWidth
-      >
-        <DialogTitle sx={{ fontWeight: 800 }}>
-          Encaisser / Rembourser — {selected?.numero}
-        </DialogTitle>
-        <DialogContent dividers>
-          {selected && selectedPaymentSummary && (
-            <Stack spacing={2} pt={0.5}>
-              <Box sx={{ p: 1.5, bgcolor: "#f8fafc", borderRadius: 2, border: "1px solid #e2e8f0" }}>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Total TTC : <strong>{selected.totalTTC.toLocaleString("fr-FR")} Ar</strong>
-                </Typography>
-                <Typography variant="caption" color="#166534" display="block">
-                  Net encaissé : <strong>{selectedPaymentSummary.netEncaisse.toLocaleString("fr-FR")} Ar</strong> · Reste à payer :{" "}
-                  <strong>{selectedPaymentSummary.resteAPayer.toLocaleString("fr-FR")} Ar</strong>
-                </Typography>
-              </Box>
-
-              <TextField
-                select
-                label="Type de mouvement"
-                size="small"
-                fullWidth
-                value={paymentForm.type}
-                onChange={(e) => {
-                  const nextType = e.target.value as TypePaiement;
-                  setPaymentForm((prev) => ({
-                    ...prev,
-                    type: nextType,
-                    montant:
-                      nextType === "remboursement"
-                        ? String(selectedPaymentSummary.netEncaisse || "")
-                        : String(selectedPaymentSummary.resteAPayer || ""),
-                  }));
-                }}
-              >
-                {selected.statut !== "annulee" && (
-                  <MenuItem value="acompte">Acompte</MenuItem>
-                )}
-                {selected.statut !== "annulee" && (
-                  <MenuItem value="reglement">Règlement</MenuItem>
-                )}
-                <MenuItem
-                  value="remboursement"
-                  disabled={selectedPaymentSummary.netEncaisse <= 0}
-                >
-                  Remboursement
-                </MenuItem>
-              </TextField>
-
-              <TextField
-                label="Montant (Ar)"
-                type="number"
-                size="small"
-                fullWidth
-                inputProps={{ min: 1, step: "any" }}
-                value={paymentForm.montant}
-                onChange={(e) =>
-                  setPaymentForm((prev) => ({ ...prev, montant: e.target.value }))
-                }
-              />
-
-              <Grid container spacing={1.5}>
-                <Grid item xs={6}>
-                  <TextField
-                    select
-                    label="Mode"
-                    size="small"
-                    fullWidth
-                    value={paymentForm.modePaiement}
-                    onChange={(e) =>
-                      setPaymentForm((prev) => ({ ...prev, modePaiement: e.target.value }))
-                    }
-                  >
-                    <MenuItem value="especes">Espèces</MenuItem>
-                    <MenuItem value="mobile_money">Mobile Money</MenuItem>
-                    <MenuItem value="virement">Virement</MenuItem>
-                    <MenuItem value="carte">Carte Bancaire</MenuItem>
-                    <MenuItem value="cheque">Chèque</MenuItem>
-                  </TextField>
-                </Grid>
-                <Grid item xs={6}>
-                  <TextField
-                    label="Date"
-                    type="date"
-                    size="small"
-                    fullWidth
-                    InputLabelProps={{ shrink: true }}
-                    value={paymentForm.dateYMD}
-                    onChange={(e) =>
-                      setPaymentForm((prev) => ({ ...prev, dateYMD: e.target.value }))
-                    }
-                  />
-                </Grid>
-              </Grid>
-
-              <TextField
-                label="Référence (MVola, Bordereau, Reçu)"
-                size="small"
-                fullWidth
-                value={paymentForm.reference}
-                onChange={(e) =>
-                  setPaymentForm((prev) => ({ ...prev, reference: e.target.value }))
-                }
-              />
-
-              <TextField
-                label="Note"
-                size="small"
-                fullWidth
-                value={paymentForm.note}
-                onChange={(e) =>
-                  setPaymentForm((prev) => ({ ...prev, note: e.target.value }))
-                }
-              />
-            </Stack>
-          )}
-        </DialogContent>
-        <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setPaymentModalOpen(false)}>Annuler</Button>
-          <Button
-            variant="contained"
-            disabled={
-              recordPaiement.isPending ||
-              !Number.isFinite(Number(paymentForm.montant)) ||
-              Number(paymentForm.montant) <= 0
-            }
-            onClick={handleSubmitPaiement}
-            sx={{ bgcolor: "#4f46e5", fontWeight: 700 }}
-          >
-            {recordPaiement.isPending ? "Enregistrement..." : "Valider le mouvement"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+        onSubmit={handleSubmitPaiement}
+      />
 
       {ToastContainer}
     </Box>

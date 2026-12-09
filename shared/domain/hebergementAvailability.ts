@@ -6,7 +6,7 @@ import {
   getReservationStays,
   isRoomInMaintenanceDuring,
 } from "../api";
-import { addDaysToYMD, isValidYMD, toHotelYMD } from "../hotelDates";
+import { addDaysToYMD, diffNightsYMD, isValidYMD, toHotelYMD } from "../hotelDates";
 
 export interface CandidateStayInput {
   id?: string;
@@ -222,4 +222,33 @@ export function assertReservationStaysValid(
   if (!result.ok) {
     throw new Error(result.errors[0]);
   }
+}
+
+/**
+ * Fusionne les segments de séjours consécutifs d'une même chambre (M13).
+ */
+export function consolidateRoomStays(stays: Stay[]): Stay[] {
+  if (!stays || stays.length <= 1) return stays || [];
+
+  const sorted = [...stays].sort((a, b) => {
+    if (a.chambreId !== b.chambreId) return a.chambreId.localeCompare(b.chambreId);
+    return toHotelYMD(a.dateDebut).localeCompare(toHotelYMD(b.dateDebut));
+  });
+
+  const merged: Stay[] = [];
+  for (const s of sorted) {
+    const last = merged[merged.length - 1];
+    if (
+      last &&
+      last.chambreId === s.chambreId &&
+      toHotelYMD(last.dateFin) === toHotelYMD(s.dateDebut)
+    ) {
+      last.dateFin = s.dateFin;
+      last.nuits = diffNightsYMD(toHotelYMD(last.dateDebut), toHotelYMD(last.dateFin));
+    } else {
+      merged.push({ ...s });
+    }
+  }
+
+  return merged;
 }

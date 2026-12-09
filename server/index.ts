@@ -1,11 +1,53 @@
 import "dotenv/config";
-import express from "express";
+import { randomUUID } from "node:crypto";
+import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import { handleDemo } from "./routes/demo";
 import usersRouter from "./routes/users";
 import superadminRouter from "./routes/superadmin";
 
-export function createServer() {
+export interface CreateServerOptions {
+  configureRoutes?: (app: express.Express) => void;
+}
+
+/**
+ * Middleware global d'erreurs HTTP JSON (M19) :
+ * journalise côté serveur avec un requestId de corrélation sans exposer de stack trace ni message interne brut.
+ */
+export function apiErrorHandler(
+  err: unknown,
+  req: Request,
+  res: Response,
+  _next: NextFunction
+) {
+  const headerId = req.headers["x-request-id"];
+  const requestId =
+    typeof headerId === "string" && headerId.trim()
+      ? headerId.trim()
+      : randomUUID();
+
+  const isJsonSyntaxError =
+    err instanceof SyntaxError &&
+    "status" in err &&
+    (err as SyntaxError & { status?: unknown }).status === 400;
+
+  if (isJsonSyntaxError) {
+    return res.status(400).json({
+      success: false,
+      error: "Requête JSON invalide",
+      requestId,
+    });
+  }
+
+  console.error(`[API Error] requestId=${requestId} ${req.method} ${req.originalUrl}`, err);
+  return res.status(500).json({
+    success: false,
+    error: "Erreur interne du serveur",
+    requestId,
+  });
+}
+
+export function createServer(options?: CreateServerOptions) {
   const app = express();
 
   // Middleware
@@ -25,6 +67,11 @@ export function createServer() {
   app.get("/api/demo", handleDemo);
   app.use("/api/users", usersRouter);
   app.use("/api/superadmin", superadminRouter);
+
+  options?.configureRoutes?.(app);
+
+  // Gestionnaire d'erreurs global en fin de chaîne API
+  app.use("/api", apiErrorHandler);
 
   return app;
 }

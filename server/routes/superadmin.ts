@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Router, Response } from "express";
 import type { UserRecord } from "firebase-admin/auth";
 import { FieldValue } from "firebase-admin/firestore";
@@ -313,9 +314,13 @@ router.post(
 
       return res.status(201).json({ success: true, tenantId });
     } catch (error: unknown) {
-      console.error("Erreur provisionnement tenant:", error);
-      const message = error instanceof Error ? error.message : "Erreur interne";
-      return res.status(500).json({ success: false, error: message });
+      const requestId = randomUUID();
+      console.error(`Erreur provisionnement tenant [requestId=${requestId}]:`, error);
+      return res.status(500).json({
+        success: false,
+        error: "Erreur interne du serveur",
+        requestId,
+      });
     }
   }
 );
@@ -360,9 +365,13 @@ router.post(
 
       return res.json({ success: true, tenantId, updatedUsers });
     } catch (error: unknown) {
-      console.error("Erreur superadmin subscription:", error);
-      const message = error instanceof Error ? error.message : "Erreur interne";
-      return res.status(500).json({ success: false, error: message });
+      const requestId = randomUUID();
+      console.error(`Erreur superadmin subscription [requestId=${requestId}]:`, error);
+      return res.status(500).json({
+        success: false,
+        error: "Erreur interne du serveur",
+        requestId,
+      });
     }
   }
 );
@@ -390,9 +399,13 @@ router.post(
 
       return res.json({ success: true, tenantId });
     } catch (error: unknown) {
-      console.error("Erreur superadmin modules:", error);
-      const message = error instanceof Error ? error.message : "Erreur interne";
-      return res.status(500).json({ success: false, error: message });
+      const requestId = randomUUID();
+      console.error(`Erreur superadmin modules [requestId=${requestId}]:`, error);
+      return res.status(500).json({
+        success: false,
+        error: "Erreur interne du serveur",
+        requestId,
+      });
     }
   }
 );
@@ -480,9 +493,13 @@ router.post(
         updatedUsers,
       });
     } catch (error: unknown) {
-      console.error("Erreur superadmin suspension:", error);
-      const message = error instanceof Error ? error.message : "Erreur interne";
-      return res.status(500).json({ success: false, error: message });
+      const requestId = randomUUID();
+      console.error(`Erreur superadmin suspension [requestId=${requestId}]:`, error);
+      return res.status(500).json({
+        success: false,
+        error: "Erreur interne du serveur",
+        requestId,
+      });
     }
   }
 );

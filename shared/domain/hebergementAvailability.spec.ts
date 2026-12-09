@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Chambre, ChambreMaintenance, Reservation } from "../api";
 import {
   collectStaysRoomLockIds,
+  consolidateRoomStays,
   expandStayNightsYMD,
   makeRoomLockId,
   validateReservationStays,
@@ -163,5 +164,37 @@ describe("shared/domain/hebergementAvailability — E20 & E26", () => {
     );
     expect(res.ok).toBe(false);
     expect(res.errors[0]).toMatch(/archivée/i);
+  });
+
+  it("M13 : consolidateRoomStays fusionne deux segments contigus d'une même chambre sans fusionner des chambres distinctes", () => {
+    const consolidated = consolidateRoomStays([
+      {
+        id: "s2",
+        chambreId: "ch-101",
+        dateDebut: "2026-05-12",
+        dateFin: "2026-05-15",
+        nuits: 3,
+      },
+      {
+        id: "s1",
+        chambreId: "ch-101",
+        dateDebut: "2026-05-10",
+        dateFin: "2026-05-12",
+        nuits: 2,
+      },
+      {
+        id: "s3",
+        chambreId: "ch-102",
+        dateDebut: "2026-05-10",
+        dateFin: "2026-05-12",
+        nuits: 2,
+      },
+    ]);
+
+    expect(consolidated).toHaveLength(2);
+    const ch101 = consolidated.find((s) => s.chambreId === "ch-101")!;
+    expect(ch101.dateDebut).toBe("2026-05-10");
+    expect(ch101.dateFin).toBe("2026-05-15");
+    expect(ch101.nuits).toBe(5);
   });
 });

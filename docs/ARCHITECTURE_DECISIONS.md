@@ -67,3 +67,11 @@ Afin d'éviter les divergences entre documentation, UI Hébergement et UI Financ
 - **Version Node :** `NODE_VERSION = "22"` sur Netlify (`engines.node: ">=22.0.0 <25.0.0"` dans `package.json` pour tolérer Node 22 en CI et Node 24 en poste local sans bloquer l'installation).
 - **Environnements Firebase :** séparation stricte par `.firebaserc` (`default` et `staging` → `reshpro-staging`), `firebase.json` (émulateurs locaux Auth `:9099`, Firestore `:8080`, UI `:4000`), et connexion émulateurs activée **exclusivement** quand `VITE_USE_FIREBASE_EMULATORS === "true"`.
 - **Sécurité scripts :** aucun mot de passe littéral dans Git ; garde partagé (`scripts/_guard.mjs`) exigeant `--confirm` et `--project=<id>` avec blocage explicite des projets de production hors `--allow-prod-explicit`.
+
+---
+
+## ADR-007 — Gouvernance ESN & Modularité incrémentale (Lot 5B)
+
+- **Séparation domaine / UI :** toute règle métier non triviale (calculs fiscaux, disponibilité hébergement, rapports financiers, validation événements, conversions d'unités stock, calcul de paie, brouillons de pointages, journal des paiements) vit en fonctions pures testables dans `shared/domain/*` (`hebergementBilling`, `hebergementAvailability`, `financialReports`, `evenements`, `stockUnits`, `rhPayroll`, `pointageDrafts`, `paiements`), découplées des vues JSX et des hooks Firestore.
+- **Typage strict progressif :** `tsconfig.strict.json` (`strict: true`, `noImplicitAny: true`, `strictNullChecks: true`, `noFallthroughCasesInSwitch: true`) couvre en continu `shared/**/*.ts`, `server/**/*.ts` et les utilitaires critiques (`client/lib/queryKeys.ts`, `client/lib/exportSanitizers.ts`) via `pnpm run typecheck:strict`, avant extension future aux pages UI sans big-bang.
+- **Hygiène des dépendances & composants :** toute nouvelle dépendance ou composant UI partagé doit avoir un consommateur actif vérifié ; les composants hors graphe et librairies inutilisées sont proscrits afin de préserver les budgets réseau/bundle.

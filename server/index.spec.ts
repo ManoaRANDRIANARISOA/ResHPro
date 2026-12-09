@@ -89,4 +89,29 @@ describe("Lot 0 — Express Server Isolation (M18 & firebaseAdmin lazy)", () => 
       if (prevAuthEmu !== undefined) process.env.FIREBASE_AUTH_EMULATOR_HOST = prevAuthEmu;
     }
   });
+
+  it("M19 : apiErrorHandler renvoie un 500 JSON propre avec requestId sans fuite de stack trace ni message interne", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = createServer({
+      configureRoutes: (expressApp) => {
+        expressApp.get("/api/__test-boom", () => {
+          throw new Error("SECRET_DB_PASSWORD=supersecret_token");
+        });
+      },
+    });
+    server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    const errRes = await requestApp(server, "GET", "/api/__test-boom");
+    expect(errRes.status).toBe(500);
+    expect(errRes.body.success).toBe(false);
+    expect(errRes.body.error).toBe("Erreur interne du serveur");
+    expect(typeof errRes.body.requestId).toBe("string");
+    expect(errRes.body.requestId.length).toBeGreaterThan(0);
+    expect(errRes.text).not.toContain("SECRET_DB_PASSWORD");
+    expect(errRes.text).not.toContain("supersecret_token");
+    expect(errRes.text).not.toContain("index.spec.ts");
+    expect(consoleSpy).toHaveBeenCalled();
+  });
 });

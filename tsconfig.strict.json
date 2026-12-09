@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "noFallthroughCasesInSwitch": true,
+    "noEmit": true
+  },
+  "include": [
+    "shared/**/*.ts",
+    "server/**/*.ts",
+    "client/vite-env.d.ts",
+    "client/lib/queryKeys.ts",
+    "client/lib/exportSanitizers.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

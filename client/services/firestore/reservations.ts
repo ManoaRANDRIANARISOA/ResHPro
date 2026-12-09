@@ -312,7 +312,9 @@ export async function generateHebergementInvoice(
         ? allStays.filter((s) => options.stayIds!.includes(s.id))
         : allStays;
 
-    const cli = await fetchDoc<any>(tenantId, "clients", reservation.clientId);
+    const cli = reservation.clientId
+      ? await fetchDoc<any>(tenantId, "clients", reservation.clientId)
+      : null;
     const configDoc = await fetchDoc<TenantConfig>(tenantId, "config", "main");
 
     const roomsMap: Record<string, Chambre> = {};
@@ -342,11 +344,13 @@ export async function generateHebergementInvoice(
 
     // 1. Détection ciblée des documents existants pour cette réservation afin d'éviter tout téléchargement massif
     const facturesByRes = await fetchCollection<any>(tenantId, "factures", where("reservationId", "==", reservation.id));
-    const stayInvoiceIds = allStays.map((s) => s.invoiceId).filter(Boolean);
+    const stayInvoiceIds = allStays
+      .map((s) => s.invoiceId)
+      .filter((invId): invId is string => typeof invId === "string" && invId.length > 0);
     let extraFactures: any[] = [];
     if (stayInvoiceIds.length > 0) {
       const fetched = await Promise.all(
-        stayInvoiceIds.map((invId: string) => fetchDoc<any>(tenantId, "factures", invId))
+        stayInvoiceIds.map((invId) => fetchDoc<any>(tenantId, "factures", invId))
       );
       extraFactures = fetched.filter(Boolean);
     }
