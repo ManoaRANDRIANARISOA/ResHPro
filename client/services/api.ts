@@ -4,6 +4,7 @@ export * from "./firestore/reservations";
 export * from "./firestore/menu";
 export * from "./firestore/commandes";
 export * from "./firestore/factures";
+export * from "./firestore/paiements";
 export * from "./firestore/stock";
 export * from "./firestore/mouvementsStock";
 export * from "./firestore/evenements";

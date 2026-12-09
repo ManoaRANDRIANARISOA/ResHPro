@@ -114,11 +114,25 @@ service cloud.firestore {
         && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto']);
     }
 
-    // Facturation & Compteurs fiscaux séquentiels
+    // Facturation, Paiements append-only & Compteurs fiscaux séquentiels
     match /tenants/{tenantId}/factures/{docId} {
       allow read: if inTenant(tenantId);
       allow write: if inTenant(tenantId)
         && hasRole(['admin', 'direction', 'comptable', 'comptoir', 'reception', 'resp_hebergement', 'resp_resto', 'dircom']);
+    }
+    match /tenants/{tenantId}/paiements/{paiementId} {
+      allow read: if isSuperAdmin()
+        || (inTenant(tenantId)
+            && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto', 'dircom', 'reception', 'comptoir']));
+      allow create: if isSuperAdmin()
+        || (inTenant(tenantId)
+            && hasRole(['admin', 'direction', 'comptable', 'resp_hebergement', 'resp_resto', 'dircom', 'reception', 'comptoir'])
+            && request.resource.data.montant is number
+            && request.resource.data.montant > 0
+            && request.resource.data.type in ['acompte', 'reglement', 'remboursement']
+            && request.resource.data.factureId is string
+            && request.resource.data.factureId.size() > 0);
+      allow update, delete: if isSuperAdmin();
     }
     match /tenants/{tenantId}/counters/{docId} {
       allow read, write: if inTenant(tenantId)

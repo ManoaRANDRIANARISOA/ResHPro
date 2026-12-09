@@ -413,4 +413,82 @@ describe("firestore.rules — Isolation multi-tenant & RBAC (C03, ADR-002)", () 
     await assertSucceeds(updateDoc(doc(superDb, mvtPath), { note: "Correction audit" }));
     await assertSucceeds(deleteDoc(doc(superDb, mvtPath)));
   });
+
+  it("rend /tenants/{tenantId}/paiements append-only et valide montant > 0 (E13)", async () => {
+    const comptableADb = testEnv
+      .authenticatedContext("u-compta", {
+        tenantId: "tenant-a",
+        role: "comptable",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const serveurADb = testEnv
+      .authenticatedContext("u-srv", {
+        tenantId: "tenant-a",
+        role: "serveur",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const comptableBDb = testEnv
+      .authenticatedContext("u-compta-b", {
+        tenantId: "tenant-b",
+        role: "comptable",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const superDb = testEnv
+      .authenticatedContext("sa-1", { superAdmin: true })
+      .firestore();
+
+    const payPath = "tenants/tenant-a/paiements/pay-1";
+
+    // Rôle habilité peut créer (montant > 0) et lire
+    await assertSucceeds(
+      setDoc(doc(comptableADb, payPath), {
+        factureId: "fac-1",
+        type: "reglement",
+        montant: 50000,
+        modePaiement: "especes",
+        dateYMD: "2026-12-09",
+        moisYMD: "2026-12",
+      })
+    );
+    await assertSucceeds(getDoc(doc(comptableADb, payPath)));
+
+    // Montant <= 0 refusé même pour comptable
+    await assertFails(
+      setDoc(doc(comptableADb, "tenants/tenant-a/paiements/pay-zero"), {
+        factureId: "fac-1",
+        type: "reglement",
+        montant: 0,
+        modePaiement: "especes",
+      })
+    );
+
+    // Rôle serveur non habilité & autre tenant refusés en lecture et création
+    await assertFails(getDoc(doc(serveurADb, payPath)));
+    await assertFails(
+      setDoc(doc(serveurADb, "tenants/tenant-a/paiements/pay-srv"), {
+        factureId: "fac-1",
+        type: "reglement",
+        montant: 1000,
+      })
+    );
+    await assertFails(getDoc(doc(comptableBDb, payPath)));
+    await assertFails(
+      setDoc(doc(comptableBDb, "tenants/tenant-a/paiements/pay-cross"), {
+        factureId: "fac-1",
+        type: "reglement",
+        montant: 1000,
+      })
+    );
+
+    // Append-only strict : comptable ne peut ni modifier ni supprimer un mouvement de caisse
+    await assertFails(updateDoc(doc(comptableADb, payPath), { montant: 1 }));
+    await assertFails(deleteDoc(doc(comptableADb, payPath)));
+
+    // Super-Admin autorisé
+    await assertSucceeds(updateDoc(doc(superDb, payPath), { note: "Audit OK" }));
+    await assertSucceeds(deleteDoc(doc(superDb, payPath)));
+  });
 });

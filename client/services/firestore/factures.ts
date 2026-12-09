@@ -1,6 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Facture, FactureLigne, isOfficialInvoice, isProformaDocument } from "@shared/api";
+import {
+  Facture,
+  FactureLigne,
+  Paiement,
+  isOfficialInvoice,
+  isProformaDocument,
+} from "@shared/api";
 import { toHotelYMD } from "@shared/hotelDates";
+import { computeFacturePaymentSummary } from "@shared/domain/paiements";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
@@ -357,6 +364,7 @@ export async function executeCreateFactureMutation(
     const stockUpdates = stockReads.filter((r) => r.snap.exists());
     const stockDecremente = stockUpdates.length > 0;
 
+    const hasInitialAccompte = computed.accompte > 0;
     const factureData: any = {
       ...payload,
       typeDocument: docType,
@@ -372,16 +380,46 @@ export async function executeCreateFactureMutation(
       remiseMontant: computed.remiseMontant,
       totalTTC: computed.totalTTC,
       accompte: computed.accompte,
+      ...(hasInitialAccompte
+        ? { montantPaye: computed.accompte, hasPaymentLedger: true }
+        : {}),
       tenantId,
       createdAt: nowIso,
     };
     const sanitized = cleanData(factureData);
 
-    // 3. Toutes les écritures dans la même transaction atomique (compteur + stock + mouvements-stock + facture)
+    // 3. Toutes les écritures dans la même transaction atomique (compteur + stock + mouvements-stock + paiements + facture)
     if (!counterExists) {
       tx.set(counterDesc.counterRef, { current: 1 });
     } else {
       tx.update(counterDesc.counterRef, { current: nextSequence });
+    }
+
+    if (hasInitialAccompte) {
+      const paiementRef = doc(getTenantCollection(tenantId, "paiements"));
+      tx.set(
+        paiementRef,
+        cleanData({
+          factureId: newFactureRef.id,
+          factureNumero: numero,
+          reservationId: payload.reservationId,
+          clientId: payload.clientId,
+          clientNom: payload.clientNom,
+          type: "acompte",
+          montant: computed.accompte,
+          modePaiement:
+            (payload.methodePaiementAccompte as string) ||
+            (payload.modePaiement as string) ||
+            "especes",
+          datePaiement: dStart.toISOString(),
+          dateYMD,
+          moisYMD,
+          note: isOfficial ? `Acompte facture ${numero}` : `Acompte proforma ${numero}`,
+          createdAt: nowIso,
+          createdBy: userId,
+          tenantId,
+        })
+      );
     }
 
     for (const { prodId, ref, snap, qty } of stockUpdates) {
@@ -569,9 +607,19 @@ export async function executeUpdateFactureStatutMutation(
     }
   }
 
+  const existingPaiementsForFacture =
+    statut === "payee"
+      ? await fetchCollection<Paiement>(
+          tenantId,
+          "paiements",
+          where("factureId", "==", id)
+        ).catch(() => [] as Paiement[])
+      : ([] as Paiement[]);
+
   const factureRef = getTenantDoc(tenantId, "factures", id);
   const deltaEntries = Object.entries(deltas);
   const nowIso = new Date().toISOString();
+  const nowYMD = toHotelYMD(nowIso);
 
   await runTransaction(db, async (tx) => {
     const factureSnap = await tx.get(factureRef);
@@ -626,10 +674,92 @@ export async function executeUpdateFactureStatutMutation(
       );
     }
 
+    let paymentUpdates: Partial<Facture> = {};
+    if (statut === "payee") {
+      const totalTTC = Math.max(0, Number(currentDoc.totalTTC || 0));
+      const hasExistingLedger =
+        Boolean(currentDoc.hasPaymentLedger) || existingPaiementsForFacture.length > 0;
+
+      let currentNetEncaisse = 0;
+      let legacyAcompteToInit = 0;
+
+      if (currentDoc.hasPaymentLedger && typeof currentDoc.montantPaye === "number") {
+        currentNetEncaisse = Math.max(0, currentDoc.montantPaye);
+      } else if (existingPaiementsForFacture.length > 0) {
+        currentNetEncaisse = computeFacturePaymentSummary(
+          currentDoc,
+          existingPaiementsForFacture
+        ).netEncaisse;
+      } else {
+        legacyAcompteToInit = Math.max(0, Number(currentDoc.accompte || 0));
+        currentNetEncaisse = legacyAcompteToInit;
+      }
+
+      if (!hasExistingLedger && legacyAcompteToInit > 0) {
+        const legacyDateIso = currentDoc.date || nowIso;
+        const legacyYMD = currentDoc.dateYMD || toHotelYMD(legacyDateIso);
+        const legacyRef = doc(getTenantCollection(tenantId, "paiements"));
+        tx.set(
+          legacyRef,
+          cleanData({
+            factureId: id,
+            factureNumero: currentDoc.numero,
+            reservationId: currentDoc.reservationId,
+            clientId: currentDoc.clientId,
+            clientNom: currentDoc.clientNom,
+            type: "acompte",
+            montant: legacyAcompteToInit,
+            modePaiement:
+              currentDoc.methodePaiementAccompte || currentDoc.modePaiement || "especes",
+            datePaiement: legacyDateIso,
+            dateYMD: legacyYMD,
+            moisYMD: legacyYMD.slice(0, 7),
+            note: "Reprise acompte historique lors du règlement",
+            createdAt: nowIso,
+            createdBy: userId,
+            tenantId,
+          })
+        );
+      }
+
+      const resteAPayer = Math.max(0, totalTTC - currentNetEncaisse);
+      if (resteAPayer > 0) {
+        const reglementRef = doc(getTenantCollection(tenantId, "paiements"));
+        tx.set(
+          reglementRef,
+          cleanData({
+            factureId: id,
+            factureNumero: currentDoc.numero,
+            reservationId: currentDoc.reservationId,
+            clientId: currentDoc.clientId,
+            clientNom: currentDoc.clientNom,
+            type: "reglement",
+            montant: resteAPayer,
+            modePaiement: currentDoc.modePaiement || "especes",
+            datePaiement: nowIso,
+            dateYMD: nowYMD,
+            moisYMD: nowYMD.slice(0, 7),
+            note: `Règlement complet facture ${currentDoc.numero}`,
+            createdAt: nowIso,
+            createdBy: userId,
+            tenantId,
+          })
+        );
+      }
+
+      const finalPaid = Math.max(currentNetEncaisse, totalTTC);
+      paymentUpdates = {
+        datePaiement: nowIso,
+        montantPaye: finalPaid,
+        hasPaymentLedger: true,
+        accompte: totalTTC,
+      };
+    }
+
     const updates: Partial<Facture> = {
       statut,
       updatedAt: nowIso,
-      ...(statut === "payee" && !currentDoc.datePaiement ? { datePaiement: nowIso } : {}),
+      ...paymentUpdates,
       ...(shouldRestoreStock && stockUpdates.length > 0 ? { stockDecremente: false } : {}),
     };
     tx.update(factureRef, cleanData(updates));
@@ -656,6 +786,7 @@ export function useCreateFacture() {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
       qc.invalidateQueries({ queryKey: mouvementsStockKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "paiements") });
     },
   });
 }
@@ -677,6 +808,7 @@ export function useUpdateFactureStatut() {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
       qc.invalidateQueries({ queryKey: mouvementsStockKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "paiements") });
     },
   });
 }
@@ -789,6 +921,7 @@ export function useValidateProforma() {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
       qc.invalidateQueries({ queryKey: mouvementsStockKeys.all(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "paiements") });
     },
   });
 }

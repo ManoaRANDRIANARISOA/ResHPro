@@ -74,6 +74,8 @@ import { useRBAC } from "@/hooks/useRBAC";
 import {
   useCreateFacture,
   useFactures,
+  usePaiements,
+  useRecordPaiement,
   useClients,
   useUpdateFactureStatut,
   useUpdateFacture,
@@ -87,7 +89,21 @@ import {
   useStockProduits,
   useGenerateHebergementInvoice,
 } from "@/services/api";
-import { Facture, FactureLigne, Client, isProformaDocument, isReservationUninvoiced, getActiveProforma } from "@shared/api";
+import {
+  Facture,
+  FactureLigne,
+  Client,
+  Paiement,
+  TypePaiement,
+  isProformaDocument,
+  isReservationUninvoiced,
+  getActiveProforma,
+} from "@shared/api";
+import { toHotelYMD } from "@shared/hotelDates";
+import {
+  computeFacturePaymentSummary,
+  computeTreasuryFlowsForPeriod,
+} from "@shared/domain/paiements";
 import { exportToCSV, exportToPDF, printFacturePro } from "@/lib/export";
 import {
   ResponsiveContainer,
@@ -203,8 +219,10 @@ export default function Financier() {
   const { data: bulletinsRH = [] } = useBulletinsPaie(isRHActive ? currentMonth : undefined);
   const { data: avancesRH = [] } = useAvancesSalaire(isRHActive ? currentMonth : undefined);
   const { data: stockProduits = [] } = useStockProduits();
+  const { data: allPaiements = [] } = usePaiements();
 
   const create = useCreateFacture();
+  const recordPaiement = useRecordPaiement();
   const generateInvoiceMutation = useGenerateHebergementInvoice();
   const updateStatut = useUpdateFactureStatut();
   const updateFacture = useUpdateFacture();
@@ -510,6 +528,113 @@ export default function Financier() {
 
   const selected = list.find((f) => f.id === selectedId) || list[0] || null;
 
+  const paiementsByFactureId = useMemo(() => {
+    const map = new Map<string, Paiement[]>();
+    for (const p of allPaiements || []) {
+      const bucket = map.get(p.factureId);
+      if (bucket) bucket.push(p);
+      else map.set(p.factureId, [p]);
+    }
+    return map;
+  }, [allPaiements]);
+
+  const selectedFacturePaiements = useMemo(
+    () => (selected ? paiementsByFactureId.get(selected.id) || [] : []),
+    [selected, paiementsByFactureId]
+  );
+
+  const selectedPaymentSummary = useMemo(
+    () =>
+      selected
+        ? computeFacturePaymentSummary(selected, selectedFacturePaiements)
+        : null,
+    [selected, selectedFacturePaiements]
+  );
+
+  // État modale Encaissement / Remboursement (E13)
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentForm, setPaymentForm] = useState<{
+    type: TypePaiement;
+    montant: string;
+    modePaiement: string;
+    dateYMD: string;
+    reference: string;
+    note: string;
+  }>({
+    type: "reglement",
+    montant: "",
+    modePaiement: "especes",
+    dateYMD: toHotelYMD(new Date()),
+    reference: "",
+    note: "",
+  });
+
+  function openPaymentModal(target: Facture) {
+    const summary = computeFacturePaymentSummary(
+      target,
+      paiementsByFactureId.get(target.id) || []
+    );
+    const defaultType: TypePaiement =
+      target.statut === "annulee"
+        ? "remboursement"
+        : isProformaDocument(target)
+          ? "acompte"
+          : summary.resteAPayer > 0
+            ? "reglement"
+            : "remboursement";
+    const defaultAmount =
+      defaultType === "remboursement"
+        ? summary.netEncaisse
+        : summary.resteAPayer > 0
+          ? summary.resteAPayer
+          : target.totalTTC;
+
+    setPaymentForm({
+      type: defaultType,
+      montant: defaultAmount > 0 ? String(defaultAmount) : "",
+      modePaiement: target.modePaiement || "especes",
+      dateYMD: toHotelYMD(new Date()),
+      reference: "",
+      note: "",
+    });
+    setPaymentModalOpen(true);
+  }
+
+  async function handleSubmitPaiement() {
+    if (!selected) return;
+    const numericAmount = Number(paymentForm.montant);
+    try {
+      const res = await recordPaiement.mutateAsync({
+        factureId: selected.id,
+        factureNumero: selected.numero,
+        reservationId: selected.reservationId,
+        clientId: selected.clientId,
+        clientNom: selected.clientNom,
+        type: paymentForm.type,
+        montant: numericAmount,
+        modePaiement: paymentForm.modePaiement,
+        datePaiement: paymentForm.dateYMD,
+        reference: paymentForm.reference.trim() || undefined,
+        note: paymentForm.note.trim() || undefined,
+      });
+      setPaymentModalOpen(false);
+      showToast({
+        severity: "success",
+        title:
+          paymentForm.type === "remboursement"
+            ? "Remboursement enregistré"
+            : "Encaissement enregistré",
+        description: `${numericAmount.toLocaleString("fr-FR")} Ar · Net encaissé : ${res.montantPaye.toLocaleString("fr-FR")} Ar.`,
+      });
+    } catch (err: any) {
+      showToast({
+        severity: "error",
+        title: "Erreur de règlement",
+        description: err?.message || "Impossible d'enregistrer ce mouvement.",
+      });
+    }
+  }
+
   useEffect(() => {
     const fromParam = searchParams.get("factureId");
     if (fromParam) {
@@ -559,18 +684,28 @@ export default function Financier() {
     const totalFacture = officialFactures.filter((f) => f.statut !== "annulee").reduce((s, f) => s + f.totalTTC, 0);
     const payees = officialFactures.filter((f) => f.statut === "payee");
 
-    // Trésorerie perçue : factures payées en totalité + acomptes encaissés sur factures émises
-    const totalAcomptesSurEmises = officialFactures
-      .filter((f) => f.statut === "emise")
-      .reduce((s, f) => s + Number(f.accompte || 0), 0);
-    const totalPaye = payees.reduce((s, f) => s + f.totalTTC, 0) + totalAcomptesSurEmises;
+    // Trésorerie perçue : journal paiements prioritaire + fallback legacy ADR-003
+    const scopedFactureIds = new Set(all.map((f) => f.id));
+    const scopedPaiements = (allPaiements || []).filter((p) =>
+      scopedFactureIds.has(p.factureId)
+    );
+    const totalPaye = computeTreasuryFlowsForPeriod(
+      all,
+      scopedPaiements
+    ).tresorerieNette;
 
     const now = new Date();
-    // Créances restantes réelles (Montant net restant après déduction des acomptes déjà versés)
+    // Créances restantes réelles via le journal paiements (ou accompte legacy)
     const enRetardList = officialFactures.filter((f) => f.statut === "emise" && !!f.dueDate && now > new Date(f.dueDate));
-    const totalRetard = enRetardList.reduce((s, f) => s + Math.max(0, f.totalTTC - Number(f.accompte || 0)), 0);
+    const totalRetard = enRetardList.reduce(
+      (s, f) => s + computeFacturePaymentSummary(f, paiementsByFactureId.get(f.id) || []).resteAPayer,
+      0
+    );
     const enAttenteList = officialFactures.filter((f) => f.statut === "emise" && (!f.dueDate || now <= new Date(f.dueDate)));
-    const totalEnAttente = enAttenteList.reduce((s, f) => s + Math.max(0, f.totalTTC - Number(f.accompte || 0)), 0);
+    const totalEnAttente = enAttenteList.reduce(
+      (s, f) => s + computeFacturePaymentSummary(f, paiementsByFactureId.get(f.id) || []).resteAPayer,
+      0
+    );
     const totalRemises = officialFactures.reduce((s, f) => s + (f.remiseMontant || 0), 0);
     const totalProformas = proformas.reduce((s, f) => s + f.totalTTC, 0);
 
@@ -586,7 +721,7 @@ export default function Financier() {
       countProformas: proformas.length,
       proformasItems: proformas,
     };
-  }, [factures, restrictDircomToOwn, userEmail, myReservationIds]);
+  }, [factures, allPaiements, paiementsByFactureId, restrictDircomToOwn, userEmail, myReservationIds]);
 
   // Détail des proformas par Agence & Client pour clarté totale et dé-lumping
   const proformasBreakdown = useMemo(() => {
@@ -1024,16 +1159,13 @@ export default function Financier() {
   }, [hebergementAll, chambresData]);
 
   const ca = useMemo(() => {
-    const sum = (src: Facture["source"]) =>
-      (factures || [])
-        .filter((f) => f.source === src && f.statut === "payee" && !isProformaDocument(f))
-        .reduce((s, f) => s + f.totalTTC, 0);
+    const flows = computeTreasuryFlowsForPeriod(factures, allPaiements);
     return [
-      { name: "Hébergement", revenus: sum("Hebergement") },
-      { name: "Restaurant", revenus: sum("Restaurant") },
-      { name: "Événements", revenus: sum("Evenement") },
+      { name: "Hébergement", revenus: flows.parSource.Hebergement },
+      { name: "Restaurant", revenus: flows.parSource.Restaurant },
+      { name: "Événements", revenus: flows.parSource.Evenement },
     ];
-  }, [factures]);
+  }, [factures, allPaiements]);
 
   // Suivi Financier Global : Entrées vs Sorties (avec RH si actif)
   const cashflowSummary = useMemo(() => {
@@ -2418,6 +2550,18 @@ export default function Financier() {
                         Modifier
                       </Button>
                     )}
+                    {(selected.statut !== "annulee" || (selectedPaymentSummary?.netEncaisse || 0) > 0) && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="primary"
+                        startIcon={<AccountBalanceWallet />}
+                        onClick={() => openPaymentModal(selected)}
+                        sx={{ fontWeight: 700 }}
+                      >
+                        Encaisser / Rembourser
+                      </Button>
+                    )}
                     {!isProformaDocument(selected) && selected.statut !== "payee" && selected.statut !== "annulee" && (
                       <Button
                         size="small"
@@ -2634,17 +2778,45 @@ export default function Financier() {
                         </Typography>
                         {selected.statut === "payee" && selected.datePaiement && (
                           <Typography variant="caption" color="#166534" fontWeight={700} display="block" mt={0.5}>
-                            ✓ Règlement reçu le {new Date(selected.datePaiement).toLocaleDateString('fr-FR')}
+                            ✓ Règlement soldé le {new Date(selected.datePaiement).toLocaleDateString('fr-FR')}
                           </Typography>
                         )}
-                        {Number((selected as any).accompte || 0) > 0 && (
+                        {selectedPaymentSummary && (selectedPaymentSummary.netEncaisse > 0 || selectedPaymentSummary.totalRembourse > 0) && (
                           <Box sx={{ mt: 1, p: 1, bgcolor: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 1.5 }}>
                             <Typography variant="caption" color="#166534" fontWeight={800} display="block">
-                              ✓ Acompte encaissé : {Number((selected as any).accompte).toLocaleString('fr-FR')} Ar ({getPaymentLabel((selected as any).methodePaiementAccompte || "especes")})
+                              ✓ Net encaissé : {selectedPaymentSummary.netEncaisse.toLocaleString('fr-FR')} Ar
+                              {selectedPaymentSummary.totalRembourse > 0
+                                ? ` (remboursé : ${selectedPaymentSummary.totalRembourse.toLocaleString('fr-FR')} Ar)`
+                                : ""}
                             </Typography>
                             <Typography variant="caption" color="#047857" display="block" sx={{ fontSize: "0.68rem" }}>
-                              Reste à recouvrer : {Math.max(0, selected.totalTTC - Number((selected as any).accompte)).toLocaleString('fr-FR')} Ar
+                              Reste à recouvrer : {selectedPaymentSummary.resteAPayer.toLocaleString('fr-FR')} Ar
                             </Typography>
+                          </Box>
+                        )}
+                        {selectedFacturePaiements.length > 0 && (
+                          <Box sx={{ mt: 1, pt: 0.8, borderTop: "1px dashed #cbd5e1" }}>
+                            <Typography variant="caption" fontWeight={800} color="#475569" display="block" mb={0.4}>
+                              Journal des paiements ({selectedFacturePaiements.length})
+                            </Typography>
+                            <Stack spacing={0.4}>
+                              {selectedFacturePaiements.map((p) => (
+                                <Stack key={p.id} direction="row" justifyContent="space-between" alignItems="center" sx={{ fontSize: "0.7rem" }}>
+                                  <Typography variant="caption" color="text.secondary">
+                                    {p.dateYMD} · {p.type === "remboursement" ? "Remb." : p.type === "acompte" ? "Acompte" : "Règlement"} ({getPaymentLabel(p.modePaiement)})
+                                    {p.reference ? ` · ${p.reference}` : ""}
+                                  </Typography>
+                                  <Typography
+                                    variant="caption"
+                                    fontWeight={800}
+                                    color={p.type === "remboursement" ? "error.main" : "success.main"}
+                                  >
+                                    {p.type === "remboursement" ? "-" : "+"}
+                                    {Number(p.montant || 0).toLocaleString("fr-FR")} Ar
+                                  </Typography>
+                                </Stack>
+                              ))}
+                            </Stack>
                           </Box>
                         )}
                         {selected.notes && (
@@ -2758,7 +2930,7 @@ export default function Financier() {
                         </Stack>
                       ) : null}
 
-                      {Number((selected as any).accompte || 0) > 0 ? (
+                      {selectedPaymentSummary && selectedPaymentSummary.netEncaisse > 0 ? (
                         <>
                           <Stack direction="row" justifyContent="space-between" mb={0.5}>
                             <Typography variant="body2" color="text.secondary">Total TTC :</Typography>
@@ -2768,17 +2940,17 @@ export default function Financier() {
                           </Stack>
                           <Stack direction="row" justifyContent="space-between" mb={0.5}>
                             <Typography variant="body2" color="#059669" fontWeight={600}>
-                              Acompte déduit ({getPaymentLabel((selected as any).methodePaiementAccompte || "especes")}) :
+                              Net encaissé ({getPaymentLabel(selected.modePaiement || (selected as any).methodePaiementAccompte || "especes")}) :
                             </Typography>
                             <Typography variant="body2" color="#059669" fontWeight={700}>
-                              - {Number((selected as any).accompte).toLocaleString('fr-FR')} Ar
+                              - {selectedPaymentSummary.netEncaisse.toLocaleString('fr-FR')} Ar
                             </Typography>
                           </Stack>
                           <Divider sx={{ my: 1 }} />
                           <Stack direction="row" justifyContent="space-between" alignItems="center">
                             <Typography variant="subtitle2" fontWeight={800} color="#0f172a">Reste à payer :</Typography>
                             <Typography variant="h6" fontWeight={900} color="#4f46e5">
-                              {Math.max(0, selected.totalTTC - Number((selected as any).accompte)).toLocaleString('fr-FR')} Ar
+                              {selectedPaymentSummary.resteAPayer.toLocaleString('fr-FR')} Ar
                             </Typography>
                           </Stack>
                         </>
@@ -3596,6 +3768,146 @@ export default function Financier() {
           <Button onClick={() => setSettingsOpen(false)}>Annuler</Button>
           <Button variant="contained" onClick={saveTenantSettings} sx={{ bgcolor: "#4f46e5" }}>
             Mettre à jour l'Établissement
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* MODALE ENCAISSEMENT / REMBOURSEMENT (E13) */}
+      <Dialog
+        open={paymentModalOpen && !!selected}
+        onClose={() => setPaymentModalOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800 }}>
+          Encaisser / Rembourser — {selected?.numero}
+        </DialogTitle>
+        <DialogContent dividers>
+          {selected && selectedPaymentSummary && (
+            <Stack spacing={2} pt={0.5}>
+              <Box sx={{ p: 1.5, bgcolor: "#f8fafc", borderRadius: 2, border: "1px solid #e2e8f0" }}>
+                <Typography variant="caption" color="text.secondary" display="block">
+                  Total TTC : <strong>{selected.totalTTC.toLocaleString("fr-FR")} Ar</strong>
+                </Typography>
+                <Typography variant="caption" color="#166534" display="block">
+                  Net encaissé : <strong>{selectedPaymentSummary.netEncaisse.toLocaleString("fr-FR")} Ar</strong> · Reste à payer :{" "}
+                  <strong>{selectedPaymentSummary.resteAPayer.toLocaleString("fr-FR")} Ar</strong>
+                </Typography>
+              </Box>
+
+              <TextField
+                select
+                label="Type de mouvement"
+                size="small"
+                fullWidth
+                value={paymentForm.type}
+                onChange={(e) => {
+                  const nextType = e.target.value as TypePaiement;
+                  setPaymentForm((prev) => ({
+                    ...prev,
+                    type: nextType,
+                    montant:
+                      nextType === "remboursement"
+                        ? String(selectedPaymentSummary.netEncaisse || "")
+                        : String(selectedPaymentSummary.resteAPayer || ""),
+                  }));
+                }}
+              >
+                {selected.statut !== "annulee" && (
+                  <MenuItem value="acompte">Acompte</MenuItem>
+                )}
+                {selected.statut !== "annulee" && (
+                  <MenuItem value="reglement">Règlement</MenuItem>
+                )}
+                <MenuItem
+                  value="remboursement"
+                  disabled={selectedPaymentSummary.netEncaisse <= 0}
+                >
+                  Remboursement
+                </MenuItem>
+              </TextField>
+
+              <TextField
+                label="Montant (Ar)"
+                type="number"
+                size="small"
+                fullWidth
+                inputProps={{ min: 1, step: "any" }}
+                value={paymentForm.montant}
+                onChange={(e) =>
+                  setPaymentForm((prev) => ({ ...prev, montant: e.target.value }))
+                }
+              />
+
+              <Grid container spacing={1.5}>
+                <Grid item xs={6}>
+                  <TextField
+                    select
+                    label="Mode"
+                    size="small"
+                    fullWidth
+                    value={paymentForm.modePaiement}
+                    onChange={(e) =>
+                      setPaymentForm((prev) => ({ ...prev, modePaiement: e.target.value }))
+                    }
+                  >
+                    <MenuItem value="especes">Espèces</MenuItem>
+                    <MenuItem value="mobile_money">Mobile Money</MenuItem>
+                    <MenuItem value="virement">Virement</MenuItem>
+                    <MenuItem value="carte">Carte Bancaire</MenuItem>
+                    <MenuItem value="cheque">Chèque</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid item xs={6}>
+                  <TextField
+                    label="Date"
+                    type="date"
+                    size="small"
+                    fullWidth
+                    InputLabelProps={{ shrink: true }}
+                    value={paymentForm.dateYMD}
+                    onChange={(e) =>
+                      setPaymentForm((prev) => ({ ...prev, dateYMD: e.target.value }))
+                    }
+                  />
+                </Grid>
+              </Grid>
+
+              <TextField
+                label="Référence (MVola, Bordereau, Reçu)"
+                size="small"
+                fullWidth
+                value={paymentForm.reference}
+                onChange={(e) =>
+                  setPaymentForm((prev) => ({ ...prev, reference: e.target.value }))
+                }
+              />
+
+              <TextField
+                label="Note"
+                size="small"
+                fullWidth
+                value={paymentForm.note}
+                onChange={(e) =>
+                  setPaymentForm((prev) => ({ ...prev, note: e.target.value }))
+                }
+              />
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setPaymentModalOpen(false)}>Annuler</Button>
+          <Button
+            variant="contained"
+            disabled={
+              recordPaiement.isPending ||
+              !Number.isFinite(Number(paymentForm.montant)) ||
+              Number(paymentForm.montant) <= 0
+            }
+            onClick={handleSubmitPaiement}
+            sx={{ bgcolor: "#4f46e5", fontWeight: 700 }}
+          >
+            {recordPaiement.isPending ? "Enregistrement..." : "Valider le mouvement"}
           </Button>
         </DialogActions>
       </Dialog>

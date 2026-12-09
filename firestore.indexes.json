@@ -106,6 +106,22 @@
         { "fieldPath": "employeId", "order": "ASCENDING" },
         { "fieldPath": "date", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "paiements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "factureId", "order": "ASCENDING" },
+        { "fieldPath": "dateYMD", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "paiements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "moisYMD", "order": "ASCENDING" },
+        { "fieldPath": "dateYMD", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

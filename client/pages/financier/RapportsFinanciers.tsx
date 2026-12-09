@@ -35,6 +35,7 @@ import {
 } from "recharts";
 import {
   useFactures,
+  usePaiements,
   useChambres,
   useHebergementReservations,
   useRestoReservations,
@@ -101,6 +102,7 @@ export default function RapportsFinanciers() {
   );
 
   const { data: factures } = useFactures();
+  const { data: paiementsMois = [] } = usePaiements({ moisYMD: selectedMonth });
   const { data: hebergementAll } = useHebergementReservations();
   const { data: chambresData } = useChambres();
   const { data: restoResas } = useRestoReservations();
@@ -147,13 +149,14 @@ export default function RapportsFinanciers() {
     () =>
       calculateFinancialSummaryForPeriod({
         factures,
+        paiements: paiementsMois,
         bulletins: bulletinsRH,
         avances: avancesRH,
         stockProduits,
         selectedMonth,
         isRHActive,
       }),
-    [factures, bulletinsRH, avancesRH, stockProduits, selectedMonth, isRHActive]
+    [factures, paiementsMois, bulletinsRH, avancesRH, stockProduits, selectedMonth, isRHActive]
   );
 
   // Chiffre d'Affaires Encaissé par Activité sur la période sélectionnée
@@ -303,14 +306,14 @@ export default function RapportsFinanciers() {
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
               <Box>
                 <Typography variant="caption" fontWeight={800} color="#166534" textTransform="uppercase">
-                  Encaissé ({selectedMonthLabel})
+                  Trésorerie Nette ({selectedMonthLabel})
                 </Typography>
                 <Typography variant="h5" fontWeight={900} color="#15803d" mt={0.5}>
                   {cashflowSummary.totalEntreesPeriod.toLocaleString("fr-FR")}{" "}
                   <span style={{ fontSize: "0.85rem", fontWeight: 700 }}>Ar</span>
                 </Typography>
                 <Typography variant="caption" color="#166534" fontWeight={600} mt={0.5} display="block">
-                  Cumul global : {cashflowSummary.totalEntreesCumulGlobal.toLocaleString("fr-FR")} Ar
+                  CA facturé : {cashflowSummary.totalFactureOfficielPeriod.toLocaleString("fr-FR")} Ar · Créances : {cashflowSummary.creancesRestantesGlobal.toLocaleString("fr-FR")} Ar
                 </Typography>
               </Box>
               <Box

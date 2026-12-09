@@ -3,6 +3,7 @@ import {
   BulletinPaie,
   Chambre,
   Facture,
+  Paiement,
   Reservation,
   StockProduit,
   getReservationStays,
@@ -10,6 +11,7 @@ import {
 } from "../api";
 import { expandStayNightsYMD } from "./hebergementAvailability";
 import { addDaysToYMD, diffNightsYMD, toHotelYMD } from "../hotelDates";
+import { computeTreasuryFlowsForPeriod } from "./paiements";
 
 export interface MonthPeriodBounds {
   selectedMonth: string; // YYYY-MM
@@ -135,8 +137,12 @@ export interface FinancialPeriodSummary {
     Evenement: number;
   };
   totalEntreesPeriod: number;
+  totalEncaissementsBrutsPeriod: number;
+  totalRemboursementsPeriod: number;
   totalFactureOfficielPeriod: number;
   totalEntreesCumulGlobal: number;
+  creancesRestantesGlobal: number;
+  parModePaiementPeriod: Record<string, number>;
   salairesPayesMois: number;
   salairesEngagesMois: number;
   salairesBrouillonsMois: number;
@@ -155,6 +161,7 @@ export interface FinancialPeriodSummary {
  */
 export function calculateFinancialSummaryForPeriod(params: {
   factures: Facture[] | undefined | null;
+  paiements?: Paiement[] | null;
   bulletins: BulletinPaie[] | undefined | null;
   avances: AvanceSalaire[] | undefined | null;
   stockProduits: StockProduit[] | undefined | null;
@@ -162,42 +169,65 @@ export function calculateFinancialSummaryForPeriod(params: {
   isRHActive: boolean;
 }): FinancialPeriodSummary {
   const { startYMD, endExclusiveYMD, selectedMonth } = getMonthPeriodBoundsYMD(params.selectedMonth);
-  const allOfficialActive = (params.factures || []).filter(
+  const endInclusiveYMD = addDaysToYMD(endExclusiveYMD, -1);
+  const allFactures = params.factures || [];
+  const allOfficialActive = allFactures.filter(
     (f) => !isProformaDocument(f) && f.statut !== "annulee"
   );
 
   const periodOfficialFactures = allOfficialActive.filter((f) => {
-    const fYMD = toHotelYMD(f.date);
+    const fYMD = f.dateYMD || toHotelYMD(f.date);
     return fYMD >= startYMD && fYMD < endExclusiveYMD;
   });
 
-  const sumSourcePaid = (src: Facture["source"]) =>
-    periodOfficialFactures
-      .filter((f) => f.source === src && f.statut === "payee")
-      .reduce((acc, f) => acc + Number(f.totalTTC || 0), 0);
+  // Trésorerie nette sur la période (journal paiements prioritaire + fallback legacy ADR-003)
+  const treasuryPeriod = computeTreasuryFlowsForPeriod(
+    allFactures,
+    params.paiements,
+    startYMD,
+    endInclusiveYMD
+  );
 
-  const caBySource = {
-    Hebergement: sumSourcePaid("Hebergement"),
-    Restaurant: sumSourcePaid("Restaurant"),
-    Evenement: sumSourcePaid("Evenement"),
-  };
-
-  const computeCashIn = (docs: Facture[]) => {
-    const payees = docs
-      .filter((f) => f.statut === "payee")
-      .reduce((acc, f) => acc + Number(f.totalTTC || 0), 0);
-    const acomptesEmises = docs
-      .filter((f) => f.statut === "emise")
-      .reduce((acc, f) => acc + Number(f.accompte || 0), 0);
-    return payees + acomptesEmises;
-  };
-
-  const totalEntreesPeriod = computeCashIn(periodOfficialFactures);
+  const caBySource = treasuryPeriod.parSource;
+  const totalEntreesPeriod = treasuryPeriod.tresorerieNette;
   const totalFactureOfficielPeriod = periodOfficialFactures.reduce(
     (acc, f) => acc + Number(f.totalTTC || 0),
     0
   );
-  const totalEntreesCumulGlobal = computeCashIn(allOfficialActive);
+
+  // Cumul global encaissé (compatible avec paiements bornés par mois grâce à montantPaye/hasPaymentLedger)
+  const paiementsByFacture = new Map<string, number>();
+  for (const p of params.paiements || []) {
+    const amt = Number(p.montant || 0);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    const signed = p.type === "remboursement" ? -amt : amt;
+    paiementsByFacture.set(
+      p.factureId,
+      (paiementsByFacture.get(p.factureId) || 0) + signed
+    );
+  }
+
+  let totalEntreesCumulGlobal = 0;
+  let creancesRestantesGlobal = 0;
+  for (const f of allFactures) {
+    const totalTTC = Math.max(0, Number(f.totalTTC || 0));
+    let netPaidForDoc = 0;
+    if (f.hasPaymentLedger) {
+      netPaidForDoc = Math.max(0, Number(f.montantPaye ?? 0));
+      totalEntreesCumulGlobal += netPaidForDoc;
+    } else if (paiementsByFacture.has(f.id)) {
+      netPaidForDoc = Math.max(0, paiementsByFacture.get(f.id) || 0);
+      totalEntreesCumulGlobal += netPaidForDoc;
+    } else if (!isProformaDocument(f) && f.statut !== "annulee") {
+      netPaidForDoc =
+        f.statut === "payee" ? totalTTC : Math.max(0, Number(f.accompte || 0));
+      totalEntreesCumulGlobal += netPaidForDoc;
+    }
+
+    if (!isProformaDocument(f) && f.statut !== "annulee") {
+      creancesRestantesGlobal += Math.max(0, totalTTC - netPaidForDoc);
+    }
+  }
 
   const periodBulletins = (params.bulletins || []).filter(
     (b) => !b.periode || b.periode === selectedMonth
@@ -239,8 +269,12 @@ export function calculateFinancialSummaryForPeriod(params: {
     endExclusiveYMD,
     caBySource,
     totalEntreesPeriod,
+    totalEncaissementsBrutsPeriod: treasuryPeriod.encaissements,
+    totalRemboursementsPeriod: treasuryPeriod.remboursements,
     totalFactureOfficielPeriod,
     totalEntreesCumulGlobal,
+    creancesRestantesGlobal,
+    parModePaiementPeriod: treasuryPeriod.parModePaiement,
     salairesPayesMois,
     salairesEngagesMois,
     salairesBrouillonsMois,

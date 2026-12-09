@@ -17,6 +17,7 @@ import {
 import { ResponsiveContainer, BarChart, Bar, XAxis, Tooltip } from "recharts";
 import {
   useFactures,
+  usePaiements,
   useEvenements,
   useStockProduits,
   useChambres,
@@ -44,6 +45,10 @@ import { RoomCalendar } from "@/components/RoomCalendar";
 import { useState, useMemo } from "react";
 import { exportToCSV, exportToPDF } from "@/lib/export";
 import { Facture, isOfficialInvoice } from "@shared/api";
+import {
+  computeFacturePaymentSummary,
+  computeTreasuryFlowsForPeriod,
+} from "@shared/domain/paiements";
 
 function formatAr(n: number) {
   return `${n.toLocaleString("fr-FR")} Ar`;
@@ -69,6 +74,7 @@ function LegendDot({ color, label }: { color: string; label: string }) {
 export default function Dashboard() {
   const { data: reservations } = useHebergementReservations();
   const { data: factures } = useFactures();
+  const { data: paiements = [] } = usePaiements();
   const { data: stock } = useStockProduits();
   const { tenantId, publicConfig, config } = useTenant();
   const { data: events } = useEvenements();
@@ -95,22 +101,24 @@ export default function Dashboard() {
   const [roomView, setRoomView] = useState<"month" | "week" | "day">("week");
   const [roomDateRef, setRoomDateRef] = useState<Date>(new Date());
 
-  // Revenus par activité (synchronisés avec Financier : factures soldées + acomptes encaissés)
+  const pendingReceivablesTotal = useMemo(
+    () =>
+      pendingList.reduce(
+        (sum, f) => sum + computeFacturePaymentSummary(f, paiements).resteAPayer,
+        0
+      ),
+    [pendingList, paiements]
+  );
+
+  // Revenus encaissés par activité (journal paiements prioritaire + fallback legacy ADR-003)
   const revenus = useMemo(() => {
-    const sum = (src: Facture["source"]) =>
-      (factures || [])
-        .filter((f) => f.source === src && isOfficialInvoice(f))
-        .reduce((s, f) => {
-          if (f.statut === "payee") return s + (f.totalTTC || 0);
-          if (f.statut === "emise") return s + Number(f.accompte || 0);
-          return s;
-        }, 0);
+    const flows = computeTreasuryFlowsForPeriod(factures, paiements);
     return [
-      { name: "Héb.", value: sum("Hebergement") },
-      { name: "Resto", value: sum("Restaurant") },
-      { name: "Évén.", value: sum("Evenement") },
+      { name: "Héb.", value: flows.parSource.Hebergement },
+      { name: "Resto", value: flows.parSource.Restaurant },
+      { name: "Évén.", value: flows.parSource.Evenement },
     ];
-  }, [factures]);
+  }, [factures, paiements]);
 
   function handleExportRevenus() {
     const exportData = revenus.map((r) => ({
@@ -270,7 +278,7 @@ export default function Dashboard() {
               {pendingList.length}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              À encaisser
+              À encaisser : {formatAr(pendingReceivablesTotal)}
             </Typography>
           </Paper>
         </Grid>

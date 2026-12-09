@@ -290,6 +290,8 @@ export interface Facture {
   remiseMontant?: number; // Montant du rabais en Ariary
   totalTTC: number; // Total Net à payer
   accompte?: number; // Acompte payé
+  montantPaye?: number; // Net cumulé encaissé (journal paiements / accompte)
+  hasPaymentLedger?: boolean; // Indique si la trésorerie de cette facture est pilotée par la collection paiements
   methodePaiementAccompte?: string; // Mode de paiement de l'acompte
   modePaiement?: "especes" | "mobile_money" | "carte" | "virement" | "cheque" | string;
   statut: "emise" | "payee" | "annulee";
@@ -301,6 +303,27 @@ export interface Facture {
   dateYMD?: string; // YYYY-MM-DD UTC+3
   moisYMD?: string; // YYYY-MM
   updatedAt?: string; // Date ISO de dernière mise à jour
+}
+
+export type TypePaiement = "acompte" | "reglement" | "remboursement";
+
+export interface Paiement {
+  id: string;
+  factureId: string;
+  factureNumero?: string;
+  reservationId?: string;
+  clientId?: string;
+  clientNom?: string;
+  type: TypePaiement;
+  montant: number; // Strictement > 0
+  modePaiement: "especes" | "mobile_money" | "carte" | "virement" | "cheque" | string;
+  datePaiement: string; // ISO
+  dateYMD: string; // YYYY-MM-DD UTC+3
+  moisYMD: string; // YYYY-MM
+  reference?: string;
+  note?: string;
+  createdAt: string;
+  createdBy?: string;
 }
 
 export interface Utilisateur {
