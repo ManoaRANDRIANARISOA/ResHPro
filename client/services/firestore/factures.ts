@@ -1,14 +1,20 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Facture, FactureLigne, isOfficialInvoice, isProformaDocument } from "@shared/api";
+import { toHotelYMD } from "@shared/hotelDates";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, fetchDoc, updateTenantDoc, getTenantDoc, getTenantCollection, deleteTenantDoc, cleanData } from "./utils";
 import { addDays } from "date-fns";
 import { FicheTechnique } from "@shared/fiche-technique";
-import { runTransaction, doc } from "firebase/firestore";
+import { limit, QueryConstraint, runTransaction, doc, where } from "firebase/firestore";
 import { db } from "@/services/firebase";
 import { z } from "zod";
+import {
+  buildMouvementStockDoc,
+  MOUVEMENTS_STOCK_COLLECTION,
+  mouvementsStockKeys,
+} from "./mouvementsStock";
 
 const substitutionSchema = z.object({
   removedProduitId: z.string(),
@@ -116,14 +122,30 @@ export const facturesKeys = {
     tenantKey(tenantId, uid, "factures"),
 };
 
-export function useFactures() {
+export function useFactures(options?: {
+  dateFromISO?: string;
+  dateToISO?: string;
+  limitCount?: number;
+}) {
   const { tenantId } = useTenant();
   const { user } = useAuth();
+  const hasFilter = Boolean(options?.dateFromISO || options?.dateToISO || options?.limitCount);
   return useQuery({
-    queryKey: facturesKeys.all(tenantId, user?.uid),
+    queryKey: hasFilter
+      ? [
+          ...facturesKeys.all(tenantId, user?.uid),
+          options?.dateFromISO || "",
+          options?.dateToISO || "",
+          String(options?.limitCount ?? ""),
+        ]
+      : facturesKeys.all(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
-      return fetchCollection<Facture>(tenantId, "factures");
+      const constraints: QueryConstraint[] = [];
+      if (options?.dateFromISO) constraints.push(where("date", ">=", options.dateFromISO));
+      if (options?.dateToISO) constraints.push(where("date", "<=", options.dateToISO));
+      if (options?.limitCount) constraints.push(limit(options.limitCount));
+      return fetchCollection<Facture>(tenantId, "factures", ...constraints);
     },
     enabled: !!tenantId,
   });
@@ -225,6 +247,17 @@ export function computeStockDeltasForFactureLines(
   return deltas;
 }
 
+/**
+ * Résout de manière sûre la base de stock théorique (E25) :
+ * si un produit legacy n'a pas encore `stockTheorique` défini, fallback sur son `stock` réel.
+ */
+export function resolveProductTheoreticalStock(data: any): number {
+  if (typeof data?.stockTheorique === "number" && Number.isFinite(data.stockTheorique)) {
+    return data.stockTheorique;
+  }
+  return Number(data?.stock ?? data?.quantite ?? 0);
+}
+
 async function applyStockDeltasInStandaloneTransaction(
   tenantId: string,
   lignes: any[],
@@ -247,7 +280,7 @@ async function applyStockDeltasInStandaloneTransaction(
     );
     const updates = reads.filter((r) => r.snap.exists());
     for (const { ref, snap, qty } of updates) {
-      const current = Number(snap.data()?.stockTheorique ?? 0);
+      const current = resolveProductTheoreticalStock(snap.data());
       tx.update(ref, {
         stockTheorique: current + direction * qty,
         updatedAt: nowIso,
@@ -278,7 +311,8 @@ export async function executeCreateFactureMutation(
     dueDate?: string;
     [key: string]: unknown;
   },
-  invoicePrefix = "RESI"
+  invoicePrefix = "RESI",
+  userId?: string
 ) {
   const computed = validateAndComputeFactureAmounts(
     payload.lignes || [],
@@ -288,6 +322,8 @@ export async function executeCreateFactureMutation(
 
   const dStartRaw = payload.date ? new Date(payload.date) : new Date();
   const dStart = isNaN(dStartRaw.getTime()) ? new Date() : dStartRaw;
+  const dateYMD = toHotelYMD(dStart);
+  const moisYMD = dateYMD.slice(0, 7);
   const docType = ((payload.typeDocument as any) || "facture") as "facture" | "proforma" | "devis";
   const isOfficial = docType === "facture";
 
@@ -309,7 +345,7 @@ export async function executeCreateFactureMutation(
       deltaEntries.map(async ([prodId, qty]) => {
         const ref = getTenantDoc(tenantId, "stock", prodId);
         const snap = await tx.get(ref);
-        return { ref, snap, qty };
+        return { prodId, ref, snap, qty };
       })
     );
 
@@ -326,6 +362,8 @@ export async function executeCreateFactureMutation(
       typeDocument: docType,
       numero,
       date: dStart.toISOString(),
+      dateYMD,
+      moisYMD,
       dueDate: payload.dueDate || addDays(dStart, 15).toISOString(),
       statut: "emise",
       stockDecremente,
@@ -339,19 +377,39 @@ export async function executeCreateFactureMutation(
     };
     const sanitized = cleanData(factureData);
 
-    // 3. Toutes les écritures dans la même transaction atomique
+    // 3. Toutes les écritures dans la même transaction atomique (compteur + stock + mouvements-stock + facture)
     if (!counterExists) {
       tx.set(counterDesc.counterRef, { current: 1 });
     } else {
       tx.update(counterDesc.counterRef, { current: nextSequence });
     }
 
-    for (const { ref, snap, qty } of stockUpdates) {
-      const currentStock = Number(snap.data()?.stockTheorique ?? 0);
+    for (const { prodId, ref, snap, qty } of stockUpdates) {
+      const data = snap.data() as any;
+      const currentTheory = resolveProductTheoreticalStock(data);
       tx.update(ref, {
-        stockTheorique: currentStock - qty,
+        stockTheorique: currentTheory - qty,
         updatedAt: nowIso,
       });
+
+      const mvtRef = doc(getTenantCollection(tenantId, MOUVEMENTS_STOCK_COLLECTION));
+      tx.set(
+        mvtRef,
+        cleanData(
+          buildMouvementStockDoc({
+            produitId: prodId,
+            produitNom: data?.nom,
+            unite: data?.unite,
+            type: "Consommation",
+            quantite: qty,
+            delta: -qty,
+            factureId: newFactureRef.id,
+            note: `Facture ${numero}`,
+            userId,
+            date: nowIso,
+          })
+        )
+      );
     }
 
     tx.set(newFactureRef, sanitized);
@@ -362,7 +420,8 @@ export async function executeCreateFactureMutation(
 export async function executeValidateProformaMutation(
   tenantId: string,
   { id, newDate }: { id: string; newDate?: string },
-  invoicePrefix = "RESI"
+  invoicePrefix = "RESI",
+  userId?: string
 ) {
   const initialDoc = await fetchDoc<Facture>(tenantId, "factures", id);
   if (!initialDoc) throw new Error("Document introuvable");
@@ -404,7 +463,7 @@ export async function executeValidateProformaMutation(
           deltaEntries.map(async ([prodId, qty]) => {
             const ref = getTenantDoc(tenantId, "stock", prodId);
             const snap = await tx.get(ref);
-            return { ref, snap, qty };
+            return { prodId, ref, snap, qty };
           })
         )
       : [];
@@ -417,12 +476,16 @@ export async function executeValidateProformaMutation(
     const stockUpdates = stockReads.filter((r) => r.snap.exists());
     const stockDecremented = Boolean(currentDoc.stockDecremente) || stockUpdates.length > 0;
 
+    const effectiveDateIso = newDate || currentDoc.date;
+    const effectiveDateYMD = toHotelYMD(effectiveDateIso);
     const updates: Partial<Facture> = {
       typeDocument: "facture",
       numero: officialNumero,
       numeroProformaInitiale: currentDoc.numeroProformaInitiale || currentDoc.numero,
       dateProformaInitiale: currentDoc.dateProformaInitiale || currentDoc.date,
       stockDecremente: stockDecremented,
+      dateYMD: effectiveDateYMD,
+      moisYMD: effectiveDateYMD.slice(0, 7),
       updatedAt: nowIso,
     };
     if (newDate) {
@@ -436,12 +499,32 @@ export async function executeValidateProformaMutation(
       tx.update(counterDesc.counterRef, { current: nextSequence });
     }
 
-    for (const { ref, snap, qty } of stockUpdates) {
-      const currentStock = Number(snap.data()?.stockTheorique ?? 0);
+    for (const { prodId, ref, snap, qty } of stockUpdates) {
+      const data = snap.data() as any;
+      const currentTheory = resolveProductTheoreticalStock(data);
       tx.update(ref, {
-        stockTheorique: currentStock - qty,
+        stockTheorique: currentTheory - qty,
         updatedAt: nowIso,
       });
+
+      const mvtRef = doc(getTenantCollection(tenantId, MOUVEMENTS_STOCK_COLLECTION));
+      tx.set(
+        mvtRef,
+        cleanData(
+          buildMouvementStockDoc({
+            produitId: prodId,
+            produitNom: data?.nom,
+            unite: data?.unite,
+            type: "Consommation",
+            quantite: qty,
+            delta: -qty,
+            factureId: id,
+            note: `Validation proforma -> ${officialNumero}`,
+            userId,
+            date: nowIso,
+          })
+        )
+      );
     }
 
     tx.update(factureRef, cleanData(updates));
@@ -451,7 +534,8 @@ export async function executeValidateProformaMutation(
 
 export async function executeUpdateFactureStatutMutation(
   tenantId: string,
-  { id, statut }: { id: string; statut: Facture["statut"] }
+  { id, statut }: { id: string; statut: Facture["statut"] },
+  userId?: string
 ) {
   const initialDoc = await fetchDoc<Facture>(tenantId, "factures", id);
   if (!initialDoc) throw new Error("Document introuvable");
@@ -462,12 +546,27 @@ export async function executeUpdateFactureStatutMutation(
     statut === "annulee" &&
     initialDoc.statut !== "annulee" &&
     initialDoc.source === "Restaurant" &&
-    initialDoc.stockDecremente &&
-    initialDoc.lignes &&
-    initialDoc.lignes.length > 0
+    initialDoc.stockDecremente
   ) {
-    const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
-    deltas = computeStockDeltasForFactureLines(initialDoc.lignes, fiches);
+    // E11 : restituer prioritairement les quantités historiques enregistrées dans mouvements-stock
+    const existingMvts = await fetchCollection<any>(
+      tenantId,
+      MOUVEMENTS_STOCK_COLLECTION,
+      where("factureId", "==", id)
+    ).catch(() => []);
+    const consumedMvts = existingMvts.filter(
+      (m) => m.type === "Consommation" && Number(m.quantite) > 0
+    );
+
+    if (consumedMvts.length > 0) {
+      for (const m of consumedMvts) {
+        deltas[m.produitId] = (deltas[m.produitId] || 0) + Number(m.quantite);
+      }
+    } else if (initialDoc.lignes && initialDoc.lignes.length > 0) {
+      // Fallback ADR-003 pour factures legacy sans journal de mouvements
+      const fiches = await fetchCollection<FicheTechnique>(tenantId, "fiches-techniques");
+      deltas = computeStockDeltasForFactureLines(initialDoc.lignes, fiches);
+    }
   }
 
   const factureRef = getTenantDoc(tenantId, "factures", id);
@@ -493,18 +592,38 @@ export async function executeUpdateFactureStatutMutation(
           deltaEntries.map(async ([prodId, qty]) => {
             const ref = getTenantDoc(tenantId, "stock", prodId);
             const snap = await tx.get(ref);
-            return { ref, snap, qty };
+            return { prodId, ref, snap, qty };
           })
         )
       : [];
 
     const stockUpdates = stockReads.filter((r) => r.snap.exists());
-    for (const { ref, snap, qty } of stockUpdates) {
-      const currentStock = Number(snap.data()?.stockTheorique ?? 0);
+    for (const { prodId, ref, snap, qty } of stockUpdates) {
+      const data = snap.data() as any;
+      const currentTheory = resolveProductTheoreticalStock(data);
       tx.update(ref, {
-        stockTheorique: currentStock + qty,
+        stockTheorique: currentTheory + qty,
         updatedAt: nowIso,
       });
+
+      const mvtRef = doc(getTenantCollection(tenantId, MOUVEMENTS_STOCK_COLLECTION));
+      tx.set(
+        mvtRef,
+        cleanData(
+          buildMouvementStockDoc({
+            produitId: prodId,
+            produitNom: data?.nom,
+            unite: data?.unite,
+            type: "Restitution",
+            quantite: qty,
+            delta: qty,
+            factureId: id,
+            note: `Annulation facture ${currentDoc.numero}`,
+            userId,
+            date: nowIso,
+          })
+        )
+      );
     }
 
     const updates: Partial<Facture> = {
@@ -526,11 +645,17 @@ export function useCreateFacture() {
   return useMutation({
     mutationFn: async (payload: Omit<Facture, "id" | "date" | "dueDate" | "statut" | "numero"> & { date?: string; dueDate?: string }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      return executeCreateFactureMutation(tenantId, payload, config?.invoicePrefix || "RESI");
+      return executeCreateFactureMutation(
+        tenantId,
+        payload,
+        config?.invoicePrefix || "RESI",
+        user?.email || user?.uid
+      );
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
+      qc.invalidateQueries({ queryKey: mouvementsStockKeys.all(tenantId, user?.uid) });
     },
   });
 }
@@ -542,11 +667,16 @@ export function useUpdateFactureStatut() {
   return useMutation({
     mutationFn: async ({ id, statut }: { id: string; statut: Facture["statut"] }) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      return executeUpdateFactureStatutMutation(tenantId, { id, statut });
+      return executeUpdateFactureStatutMutation(
+        tenantId,
+        { id, statut },
+        user?.email || user?.uid
+      );
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
+      qc.invalidateQueries({ queryKey: mouvementsStockKeys.all(tenantId, user?.uid) });
     },
   });
 }
@@ -592,8 +722,17 @@ export function useUpdateFacture() {
         };
       }
 
-      await updateTenantDoc(tenantId, "factures", id, safeData);
-      return { id, ...safeData };
+      const safeDataWithMeta =
+        safeData.date !== undefined
+          ? {
+              ...safeData,
+              dateYMD: toHotelYMD(safeData.date),
+              moisYMD: toHotelYMD(safeData.date).slice(0, 7),
+            }
+          : safeData;
+
+      await updateTenantDoc(tenantId, "factures", id, safeDataWithMeta);
+      return { id, ...safeDataWithMeta };
     },
     onSuccess: (updated) => {
       qc.setQueryData<Facture[]>(facturesKeys.all(tenantId, user?.uid), (old) =>
@@ -642,12 +781,14 @@ export function useValidateProforma() {
       return executeValidateProformaMutation(
         tenantId,
         { id, newDate },
-        config?.invoicePrefix || "RESI"
+        config?.invoicePrefix || "RESI",
+        user?.email || user?.uid
       );
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: facturesKeys.all(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: tenantKey(tenantId, user?.uid, "stock") });
+      qc.invalidateQueries({ queryKey: mouvementsStockKeys.all(tenantId, user?.uid) });
     },
   });
 }

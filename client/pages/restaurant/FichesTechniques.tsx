@@ -40,6 +40,7 @@ export default function FichesTechniques() {
   const { publicConfig } = useTenant();
 
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [versionError, setVersionError] = useState<string | null>(null);
   const selectedItem = menuItems?.find((m) => m.id === selectedItemId);
 
   const { data: fiche, isLoading: ficheLoading } = useFicheTechnique(selectedItemId);
@@ -92,6 +93,7 @@ export default function FichesTechniques() {
     if (!fiche || !ingProduitId || ingQuantite <= 0) return;
     const prod = stockOptions.find((p) => p.id === ingProduitId);
     if (!prod) return;
+    setVersionError(null);
 
     const newIng: FicheTechniqueIngredient = {
       produitId: ingProduitId,
@@ -99,33 +101,69 @@ export default function FichesTechniques() {
       unite: prod.unite,
     };
 
-    updateFiche.mutate({
-      id: fiche.id,
-      ingredients: [...fiche.ingredients, newIng],
-    });
-
-    setIngProduitId(null);
-    setIngQuantite(0);
+    updateFiche.mutate(
+      {
+        id: fiche.id,
+        ingredients: [...fiche.ingredients, newIng],
+        expectedUpdatedAt: fiche.updatedAt,
+        expectedVersion: fiche.version,
+      },
+      {
+        onSuccess: () => {
+          setIngProduitId(null);
+          setIngQuantite(0);
+        },
+        onError: (err: any) => {
+          setVersionError(
+            err?.message || "Conflit de modification : veuillez rafraîchir la fiche technique."
+          );
+        },
+      }
+    );
   }
 
   function handleRemoveIngredient(idx: number) {
     if (!fiche) return;
+    setVersionError(null);
     const next = [...fiche.ingredients];
     next.splice(idx, 1);
-    updateFiche.mutate({
-      id: fiche.id,
-      ingredients: next,
-    });
+    updateFiche.mutate(
+      {
+        id: fiche.id,
+        ingredients: next,
+        expectedUpdatedAt: fiche.updatedAt,
+        expectedVersion: fiche.version,
+      },
+      {
+        onError: (err: any) => {
+          setVersionError(
+            err?.message || "Conflit de modification : veuillez rafraîchir la fiche technique."
+          );
+        },
+      }
+    );
   }
 
   function handleUpdateIngredientQty(idx: number, newQty: number) {
     if (!fiche || newQty <= 0) return;
+    setVersionError(null);
     const next = [...fiche.ingredients];
     next[idx] = { ...next[idx], quantite: newQty };
-    updateFiche.mutate({
-      id: fiche.id,
-      ingredients: next,
-    });
+    updateFiche.mutate(
+      {
+        id: fiche.id,
+        ingredients: next,
+        expectedUpdatedAt: fiche.updatedAt,
+        expectedVersion: fiche.version,
+      },
+      {
+        onError: (err: any) => {
+          setVersionError(
+            err?.message || "Conflit de modification : veuillez rafraîchir la fiche technique."
+          );
+        },
+      }
+    );
   }
 
   function handleSaveMenuSync() {
@@ -229,6 +267,12 @@ export default function FichesTechniques() {
                 Exporter
               </Button>
             </Box>
+
+            {versionError && (
+              <Alert severity="error" onClose={() => setVersionError(null)} sx={{ mb: 2 }}>
+                {versionError}
+              </Alert>
+            )}
 
             {ficheLoading ? (
               <Typography>Chargement...</Typography>

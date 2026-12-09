@@ -3,8 +3,9 @@ import { FicheTechnique } from "@shared/fiche-technique";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
-import { fetchCollection, fetchDoc, createDoc, updateTenantDoc, deleteTenantDoc } from "./utils";
-import { where } from "firebase/firestore";
+import { fetchCollection, createDoc, deleteTenantDoc, getTenantDoc, cleanData } from "./utils";
+import { runTransaction, where } from "firebase/firestore";
+import { db } from "@/services/firebase";
 
 export const fichesTechniquesKeys = {
   all: (tenantId?: string | null, uid?: string | null) =>
@@ -51,7 +52,7 @@ export function useCreateFicheTechnique() {
   return useMutation({
     mutationFn: async (payload: Omit<FicheTechnique, "id" | "createdAt" | "updatedAt">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      const f: any = { ...payload };
+      const f: any = { ...payload, version: 1 };
       return createDoc<FicheTechnique>(tenantId, "fiches-techniques", f);
     },
     onSuccess: (data) => {
@@ -61,16 +62,70 @@ export function useCreateFicheTechnique() {
   });
 }
 
+export async function executeUpdateFicheTechniqueMutation(
+  tenantId: string,
+  payload: Partial<FicheTechnique> & {
+    id: string;
+    expectedUpdatedAt?: string;
+    expectedVersion?: number;
+  }
+) {
+  const { id, expectedUpdatedAt, expectedVersion, ...data } = payload;
+  const ficheRef = getTenantDoc(tenantId, "fiches-techniques", id);
+  const nowIso = new Date().toISOString();
+
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ficheRef);
+    if (!snap.exists()) {
+      throw new Error("Fiche technique introuvable.");
+    }
+    const current = snap.data() as FicheTechnique;
+
+    if (
+      expectedVersion !== undefined &&
+      current.version !== undefined &&
+      expectedVersion !== current.version
+    ) {
+      throw new Error(
+        "Conflit de modification : cette fiche technique a été modifiée par un autre utilisateur. Veuillez rafraîchir avant de réessayer."
+      );
+    }
+
+    if (
+      expectedUpdatedAt !== undefined &&
+      current.updatedAt &&
+      expectedUpdatedAt !== current.updatedAt
+    ) {
+      throw new Error(
+        "Conflit de modification : cette fiche technique a été modifiée par un autre utilisateur. Veuillez rafraîchir avant de réessayer."
+      );
+    }
+
+    const nextVersion = Number(current.version || 0) + 1;
+    const updateData = cleanData({
+      ...data,
+      version: nextVersion,
+      updatedAt: nowIso,
+    });
+    tx.update(ficheRef, updateData);
+    return { id, ...updateData };
+  });
+}
+
 export function useUpdateFicheTechnique() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async (payload: Partial<FicheTechnique> & { id: string }) => {
+    mutationFn: async (
+      payload: Partial<FicheTechnique> & {
+        id: string;
+        expectedUpdatedAt?: string;
+        expectedVersion?: number;
+      }
+    ) => {
       if (!tenantId) throw new Error("Tenant ID is required");
-      const { id, ...data } = payload;
-      await updateTenantDoc(tenantId, "fiches-techniques", id, data);
-      return { id, ...data };
+      return executeUpdateFicheTechniqueMutation(tenantId, payload);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: fichesTechniquesKeys.all(tenantId, user?.uid) });

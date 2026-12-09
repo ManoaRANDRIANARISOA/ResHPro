@@ -5,6 +5,7 @@ export * from "./firestore/menu";
 export * from "./firestore/commandes";
 export * from "./firestore/factures";
 export * from "./firestore/stock";
+export * from "./firestore/mouvementsStock";
 export * from "./firestore/evenements";
 export * from "./firestore/clients";
 export * from "./firestore/utilisateurs";

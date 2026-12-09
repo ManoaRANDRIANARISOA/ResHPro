@@ -167,6 +167,8 @@ export interface Reservation {
     | "no_show";
   gracePeriodMinutes: number;
   notes?: string;
+  dateYMD?: string;
+  moisYMD?: string;
   createdBy?: string;
   updatedBy?: string;
 }
@@ -224,16 +226,30 @@ export interface StockProduit {
   dailySummary?: any;
   prixUnitaire?: number; // Prix moyen d'achat
   dernierInventaire?: string; // ISO date du dernier inventaire
-  pertesJustifiees?: { quantite: number; motif: string; date: string }[];
+  pertesJustifiees?: { id?: string; quantite: number; motif: string; date: string }[];
   archivedAt?: string;
   archivedBy?: string;
 }
 
+export type TypeMouvementStock =
+  | "Achat"
+  | "Consommation"
+  | "Restitution"
+  | "Perte"
+  | "Ajustement";
+
 export interface MouvementStock {
   id: string;
   produitId: string;
-  type: "Achat" | "Consommation" | "Ajustement";
-  quantite: number;
+  produitNom?: string;
+  unite?: UniteStock;
+  type: TypeMouvementStock;
+  quantite: number; // toujours > 0
+  delta?: number; // signé (-quantite ou +quantite)
+  factureId?: string;
+  commandeId?: string;
+  dateYMD?: string; // YYYY-MM-DD UTC+3
+  moisYMD?: string; // YYYY-MM
   note?: string;
   createdAt: string; // ISO
   userId?: string;
@@ -282,6 +298,8 @@ export interface Facture {
   numeroProformaInitiale?: string; // Référence du devis / proforma initial si converti
   dateProformaInitiale?: string; // Date d'émission du devis initial
   stockDecremente?: boolean; // Indique si les ingrédients du stock ont été décomptés
+  dateYMD?: string; // YYYY-MM-DD UTC+3
+  moisYMD?: string; // YYYY-MM
   updatedAt?: string; // Date ISO de dernière mise à jour
 }
 

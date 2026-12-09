@@ -1,8 +1,8 @@
 import { Box, Typography } from "@mui/material";
 import { addDays, addHours, eachDayOfInterval, endOfMonth, endOfWeek, format, isSameDay, isWithinInterval, setHours, startOfDay, startOfMonth, startOfWeek } from "date-fns";
 import { fr } from "date-fns/locale";
-import { Fragment } from "react";
-import { isRoomInMaintenanceDuring, type Reservation, type Chambre, type ChambreMaintenance } from "@shared/api";
+import { Fragment, useMemo } from "react";
+import { getReservationStays, isRoomInMaintenanceDuring, type Reservation, type Chambre, type ChambreMaintenance } from "@shared/api";
 import { toHotelYMD, addDaysToYMD } from "@shared/hotelDates";
 import { sortChambres } from "@/services/firestore/chambres";
 import {
@@ -91,29 +91,54 @@ export function RoomCalendar({
 }: RoomCalendarProps) {
   const range = intervalFor(view, dateRef);
 
-  const roomsData = sortChambres(chambres ?? []);
+  const roomsData = useMemo(() => sortChambres(chambres ?? []), [chambres]);
+  const roomsById = useMemo(() => {
+    const map = new Map<string, Chambre>();
+    roomsData.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [roomsData]);
 
-  // Tri déterministe des réservations par date de début (fuseau hôtel)
-  const sortedReservations = [...reservations].sort((a, b) => {
-    const da = toHotelYMD(a.dateDebut);
-    const db = toHotelYMD(b.dateDebut);
-    return da.localeCompare(db);
-  });
+  // Pré-indexation O(N) des réservations et maintenances par chambreId (M15)
+  const reservationsByRoom = useMemo(() => {
+    const sorted = [...reservations]
+      .filter((r) => r.statut !== "annulee" && r.statut !== "no_show")
+      .sort((a, b) => toHotelYMD(a.dateDebut).localeCompare(toHotelYMD(b.dateDebut)));
+    const map = new Map<string, Reservation[]>();
+    for (const r of sorted) {
+      const roomIds = new Set(getReservationStays(r).map((s) => s.chambreId).filter(Boolean));
+      roomIds.forEach((rid) => {
+        const bucket = map.get(rid);
+        if (bucket) bucket.push(r);
+        else map.set(rid, [r]);
+      });
+    }
+    return map;
+  }, [reservations]);
+
+  const maintenancesByRoom = useMemo(() => {
+    const map = new Map<string, ChambreMaintenance[]>();
+    for (const m of maintenance || []) {
+      const bucket = map.get(m.chambreId);
+      if (bucket) bucket.push(m);
+      else map.set(m.chambreId, [m]);
+    }
+    return map;
+  }, [maintenance]);
 
   function hasMaintenance(roomId: string, rangeStart: Date, rangeEnd: Date) {
-    const room = roomsData.find((c) => c.id === roomId);
+    const room = roomsById.get(roomId);
     const rangeStartYMD = toHotelYMD(rangeStart);
     const rangeEndYMD = toHotelYMD(rangeEnd);
-    return isRoomInMaintenanceDuring(room, maintenance, rangeStartYMD, rangeEndYMD);
+    return isRoomInMaintenanceDuring(room, maintenancesByRoom.get(roomId) || [], rangeStartYMD, rangeEndYMD);
   }
 
   function roomDerivedStatus(roomId: string) {
-    const room = roomsData.find((c) => c.id === roomId);
     if (hasMaintenance(roomId, range.start, range.end)) return "maintenance" as const;
-    const hasOverlap = sortedReservations.some(r => isRoomReservedDuring(r, roomId, range.start, range.end));
+    const roomReservations = reservationsByRoom.get(roomId) || [];
+    const hasOverlap = roomReservations.some(r => isRoomReservedDuring(r, roomId, range.start, range.end));
     if (hasOverlap) {
       const todayYMD = toHotelYMD(new Date());
-      const inStayNow = sortedReservations.some(r => {
+      const inStayNow = roomReservations.some(r => {
         if (r.statut !== 'arrivee') return false;
         if (!reservationHasRoom(r, roomId)) return false;
         const { stayStartYMD, stayEndYMD } = getReservationRoomInterval(r, roomId);
@@ -131,8 +156,8 @@ export function RoomCalendar({
   function hasReservation(cId: string, dStart: Date, dEnd: Date) {
     const inMaint = hasMaintenance(cId, dStart, dEnd);
     if (inMaint) return { type: "maintenance" } as any;
-    const r = sortedReservations.find(rr => isRoomReservedDuring(rr, cId, dStart, dEnd));
-    return r;
+    const roomReservations = reservationsByRoom.get(cId) || [];
+    return roomReservations.find(rr => isRoomReservedDuring(rr, cId, dStart, dEnd));
   }
 
   if (view === 'month') {
@@ -545,10 +570,15 @@ export function RoomCalendar({
               )}
             </Box>
             {hours.map((h, i) => {
-              const inMaint = isRoomInMaintenanceDuring(c, maintenance, dayYMD, nextDayYMD);
+              const inMaint = isRoomInMaintenanceDuring(
+                c,
+                maintenancesByRoom.get(c.id) || [],
+                dayYMD,
+                nextDayYMD
+              );
               const reservationObj = inMaint
                 ? undefined
-                : sortedReservations.find((rr) =>
+                : (reservationsByRoom.get(c.id) || []).find((rr) =>
                     isRoomReservedAtHour(rr, c.id, dayYMD, i, checkInHour, checkOutHour)
                   );
               const isHighlighted = !!reservationObj && reservationObj.id === highlightedReservationId;

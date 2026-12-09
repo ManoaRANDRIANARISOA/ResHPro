@@ -67,6 +67,22 @@
       ]
     },
     {
+      "collectionGroup": "mouvements-stock",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "produitId", "order": "ASCENDING" },
+        { "fieldPath": "moisYMD", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "mouvements-stock",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "produitId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "bulletins_paie",
       "queryScope": "COLLECTION",
       "fields": [

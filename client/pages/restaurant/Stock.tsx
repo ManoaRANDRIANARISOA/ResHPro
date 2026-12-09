@@ -10,6 +10,7 @@ import {
   Inventory,
 } from "@mui/icons-material";
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -26,9 +27,11 @@ import {
 } from "@mui/material";
 import { useMemo, useState } from "react";
 import { SousCategorieStock, UniteStock } from "@shared/api";
+import { getUnitConversionFactor } from "@shared/domain/stockUnits";
 import {
   useCreateStockProduit,
   useDeleteStockProduit,
+  useFichesTechniques,
   useStockProduits,
   useUpdateStockProduit,
 } from "@/services/api";
@@ -221,6 +224,7 @@ const RESTO_CATEGORIES = [
 
 export default function RestoStock() {
   const { data: all } = useStockProduits();
+  const { data: fichesTechniques } = useFichesTechniques();
   const create = useCreateStockProduit();
   const update = useUpdateStockProduit();
   const remove = useDeleteStockProduit();
@@ -230,6 +234,7 @@ export default function RestoStock() {
   const [catFilter, setCatFilter] = useState<SousCategorieStock | "all">("all");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Tous les produits restaurant (avec compatibilité douce)
   const restoRows = useMemo(
@@ -290,11 +295,44 @@ export default function RestoStock() {
     });
   }
 
-  function saveEdit() {
+  async function saveEdit() {
     if (!editingId || !editDraft) return;
-    update.mutate({ id: editingId, ...editDraft });
-    setEditingId(null);
-    setEditDraft(null);
+    setActionError(null);
+    const currentItem = restoRows.find((r) => r.id === editingId);
+    let confirmUnitConversion = true;
+
+    if (currentItem && editDraft.unite !== currentItem.unite) {
+      const referencingCount = (fichesTechniques || []).filter((f) =>
+        f.ingredients?.some((ing) => ing.produitId === editingId)
+      ).length;
+      if (referencingCount > 0) {
+        const conv = getUnitConversionFactor(currentItem.unite, editDraft.unite);
+        if (!conv.compatible || conv.factor === null) {
+          setActionError(
+            `Changement d'unité impossible (${currentItem.unite} → ${editDraft.unite}) : ce produit est utilisé dans ${referencingCount} fiche(s) technique(s). Archivez le produit ou mettez à jour les recettes.`
+          );
+          return;
+        }
+        if (conv.factor !== 1) {
+          confirmUnitConversion = window.confirm(
+            `Convertir automatiquement les quantités (${currentItem.unite} → ${editDraft.unite}, facteur ×${conv.factor}) sur ce produit et ${referencingCount} fiche(s) technique(s) ?`
+          );
+          if (!confirmUnitConversion) return;
+        }
+      }
+    }
+
+    try {
+      await update.mutateAsync({
+        id: editingId,
+        ...editDraft,
+        confirmUnitConversion,
+      });
+      setEditingId(null);
+      setEditDraft(null);
+    } catch (err: any) {
+      setActionError(err?.message || "Erreur lors de la mise à jour du produit.");
+    }
   }
 
   function addNew() {
@@ -342,6 +380,11 @@ export default function RestoStock() {
       </Stack>
 
       <Stack spacing={2}>
+        {actionError && (
+          <Alert severity="error" onClose={() => setActionError(null)}>
+            {actionError}
+          </Alert>
+        )}
         {/* Barre d'alertes et prédictions */}
         <AlertsBar
           items={restoRows.map(({ id, nom, stock, seuilMin, unite }) => ({

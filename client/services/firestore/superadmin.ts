@@ -1,51 +1,57 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs } from "firebase/firestore";
 import { db } from "@/services/firebase";
 import { auth } from "@/services/firebase-auth";
 import { TenantConfig, TenantPublicConfig, TenantSubscription } from "@shared/tenant";
 
+export async function fetchAllTenantsSummary() {
+  const snap = await getDocs(collection(db, "tenants"));
+  const listedIds = new Set<string>(snap.docs.map((d) => d.id));
+  const tenantIds = new Set<string>(listedIds);
+
+  // Assurer que "demo" et les tenants historiques sont vérifiés
+  tenantIds.add("demo");
+  tenantIds.add("kanana");
+  tenantIds.add("okalodge");
+
+  const results = await Promise.all(
+    Array.from(tenantIds).map(async (tId) => {
+      try {
+        const [publicSnap, confSnap] = await Promise.all([
+          getDoc(doc(db, "tenants", tId, "publicConfig", "main")),
+          getDoc(doc(db, "tenants", tId, "config", "main")),
+        ]);
+
+        const publicConf = publicSnap.exists()
+          ? (publicSnap.data() as TenantPublicConfig)
+          : undefined;
+        const conf = confSnap.exists()
+          ? (confSnap.data() as TenantConfig)
+          : undefined;
+
+        if (!publicConf && !listedIds.has(tId)) {
+          return null;
+        }
+
+        return {
+          id: tId,
+          publicConfig: publicConf,
+          config: conf,
+        };
+      } catch (err) {
+        console.warn(`Erreur lors de la récupération du tenant ${tId}:`, err);
+        return null;
+      }
+    })
+  );
+
+  return results.filter((t): t is NonNullable<typeof t> => t !== null);
+}
+
 export function useAllTenants() {
   return useQuery({
     queryKey: ["superadmin", "tenants"],
-    queryFn: async () => {
-      const snap = await getDocs(collection(db, "tenants"));
-      const tenantIds = new Set<string>(snap.docs.map((d) => d.id));
-
-      // Assurer que "demo" et les tenants historiques sont vérifiés
-      tenantIds.add("demo");
-      tenantIds.add("kanana");
-      tenantIds.add("okalodge");
-
-      const tenantsData = [];
-      for (const tId of tenantIds) {
-        try {
-          const publicSnap = await getDocs(
-            collection(db, `tenants/${tId}/publicConfig`)
-          );
-          const publicConf = publicSnap.docs
-            .find((d) => d.id === "main")
-            ?.data() as TenantPublicConfig | undefined;
-
-          if (!publicConf && !snap.docs.some((d) => d.id === tId)) {
-            continue;
-          }
-
-          const confSnap = await getDocs(collection(db, `tenants/${tId}/config`));
-          const conf = confSnap.docs.find((d) => d.id === "main")?.data() as
-            | TenantConfig
-            | undefined;
-
-          tenantsData.push({
-            id: tId,
-            publicConfig: publicConf,
-            config: conf,
-          });
-        } catch (err) {
-          console.warn(`Erreur lors de la récupération du tenant ${tId}:`, err);
-        }
-      }
-      return tenantsData;
-    },
+    queryFn: fetchAllTenantsSummary,
   });
 }
 

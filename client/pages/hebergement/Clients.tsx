@@ -70,12 +70,20 @@ export default function HebergementClients() {
     type: "Particulier",
   });
 
-  const hebergementClientIds = useMemo(() => {
+  const { hebergementClientIds, reservationsByClientId } = useMemo(() => {
     const ids = new Set<string>();
-    (reservationsData || [])
-      .filter((r) => r.type === "hebergement")
-      .forEach((r) => ids.add(r.clientId));
-    return ids;
+    const map = new Map<string, typeof reservationsData extends Array<infer T> ? T[] : any[]>();
+    for (const r of reservationsData || []) {
+      if (r.type === "hebergement" && r.clientId) {
+        ids.add(r.clientId);
+      }
+      if (r.clientId) {
+        const listForClient = map.get(r.clientId);
+        if (listForClient) listForClient.push(r);
+        else map.set(r.clientId, [r]);
+      }
+    }
+    return { hebergementClientIds: ids, reservationsByClientId: map };
   }, [reservationsData]);
 
   const list = useMemo(() => {
@@ -100,8 +108,8 @@ export default function HebergementClients() {
 
   const selected = list.find((c) => c.id === selectedId) || null;
   const history = useMemo(
-    () => (reservationsData || []).filter((r) => r.clientId === selectedId),
-    [selectedId, reservationsData]
+    () => (selectedId ? reservationsByClientId.get(selectedId) || [] : []),
+    [selectedId, reservationsByClientId]
   );
 
   // Form state pour l'édition dynamique
@@ -356,7 +364,7 @@ export default function HebergementClients() {
               </Typography>
             )}
             {list.map((c) => {
-              const hist = (reservationsData || []).filter((r) => r.clientId === c.id);
+              const hist = reservationsByClientId.get(c.id) || [];
               const last = hist[hist.length - 1];
               return (
                 <ListItemButton

@@ -31,7 +31,7 @@ import {
   addDays,
 } from "date-fns";
 import { fr } from "date-fns/locale";
-import { isRoomInMaintenanceDuring, type Chambre, type Reservation, type Client, type Facture, type ChambreMaintenance } from "@shared/api";
+import { getReservationStays, isRoomInMaintenanceDuring, type Chambre, type Reservation, type Client, type Facture, type ChambreMaintenance } from "@shared/api";
 import {
   toHotelYMD,
   formatHotelDateShort,
@@ -93,14 +93,50 @@ export function RoomRackOverview({
     return eachDayOfInterval({ start, end });
   }, [periodMode, dateRef]);
 
-  // Tri déterministe des réservations
-  const sortedReservations = useMemo(() => {
-    return [...reservations].sort((a, b) => {
-      const da = toHotelYMD(a.dateDebut);
-      const db = toHotelYMD(b.dateDebut);
-      return da.localeCompare(db);
-    });
+  // Pré-indexation O(N) des réservations, maintenances, clients et factures (M15)
+  const reservationsByRoom = useMemo(() => {
+    const sorted = [...reservations]
+      .filter((r) => r.statut !== "annulee" && r.statut !== "no_show")
+      .sort((a, b) => toHotelYMD(a.dateDebut).localeCompare(toHotelYMD(b.dateDebut)));
+    const map = new Map<string, Reservation[]>();
+    for (const r of sorted) {
+      const roomIds = new Set(getReservationStays(r).map((s) => s.chambreId).filter(Boolean));
+      roomIds.forEach((rid) => {
+        const bucket = map.get(rid);
+        if (bucket) bucket.push(r);
+        else map.set(rid, [r]);
+      });
+    }
+    return map;
   }, [reservations]);
+
+  const maintenancesByRoom = useMemo(() => {
+    const map = new Map<string, ChambreMaintenance[]>();
+    for (const m of maintenance || []) {
+      const bucket = map.get(m.chambreId);
+      if (bucket) bucket.push(m);
+      else map.set(m.chambreId, [m]);
+    }
+    return map;
+  }, [maintenance]);
+
+  const clientsById = useMemo(() => {
+    const map = new Map<string, Client>();
+    (clients || []).forEach((c) => map.set(c.id, c));
+    return map;
+  }, [clients]);
+
+  const facturesIndex = useMemo(() => {
+    const byReservationId = new Map<string, Facture>();
+    const byId = new Map<string, Facture>();
+    for (const f of factures || []) {
+      byId.set(f.id, f);
+      if (f.reservationId && !byReservationId.has(f.reservationId)) {
+        byReservationId.set(f.reservationId, f);
+      }
+    }
+    return { byReservationId, byId };
+  }, [factures]);
 
   // Gestion du plein écran (Fullscreen API + mode overlay plein écran)
   const toggleFullScreen = useCallback(() => {
@@ -149,18 +185,24 @@ export function RoomRackOverview({
   const isRoomInMaintenance = useCallback(
     (room: Chambre, cellDate: Date) => {
       const cellYMD = toHotelYMD(cellDate);
-      return isRoomInMaintenanceDuring(room, maintenance, cellYMD, addDaysToYMD(cellYMD, 1));
+      return isRoomInMaintenanceDuring(
+        room,
+        maintenancesByRoom.get(room.id) || [],
+        cellYMD,
+        addDaysToYMD(cellYMD, 1)
+      );
     },
-    [maintenance]
+    [maintenancesByRoom]
   );
 
-  // Recherche de la réservation d'une chambre pour une date
+  // Recherche de la réservation d'une chambre pour une date (lookup pré-indexé)
   const getCellReservation = useCallback(
     (roomId: string, cellDate: Date) => {
       const cellNextDay = addDays(cellDate, 1);
-      return sortedReservations.find((r) => isRoomReservedDuring(r, roomId, cellDate, cellNextDay));
+      const roomRes = reservationsByRoom.get(roomId) || [];
+      return roomRes.find((r) => isRoomReservedDuring(r, roomId, cellDate, cellNextDay));
     },
-    [sortedReservations]
+    [reservationsByRoom]
   );
 
   // Calcul exact du statut et couleur de cellule selon la charte ResHPro
@@ -208,13 +250,19 @@ export function RoomRackOverview({
         color = COLOR_OCCUPEE;
       }
 
-      const client = clients.find((c) => c.id === r.clientId);
+      const client = r.clientId ? clientsById.get(r.clientId) : undefined;
       const clientNom = client?.nom || r.clientId || "Client";
       const nights = diffNightsYMD(stayStartYMD, stayEndYMD);
 
-      const facture = factures.find(
-        (f) => f.reservationId === r.id || (r.stays && r.stays.some((s) => s.invoiceId === f.id))
-      );
+      let facture = facturesIndex.byReservationId.get(r.id);
+      if (!facture && r.stays) {
+        for (const s of r.stays) {
+          if (s.invoiceId && facturesIndex.byId.has(s.invoiceId)) {
+            facture = facturesIndex.byId.get(s.invoiceId);
+            break;
+          }
+        }
+      }
       const isPaid = facture?.statut === "payee";
 
       return {

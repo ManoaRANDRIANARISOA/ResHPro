@@ -12,6 +12,7 @@ export interface FicheTechnique {
   instructions?: string;
   tempsPreparation?: number; // en minutes
   tempsCuisson?: number; // en minutes
+  version?: number;
   createdAt: string;
   updatedAt: string;
 }

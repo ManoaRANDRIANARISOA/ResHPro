@@ -31,6 +31,8 @@ vi.mock("@/contexts/AuthContext", () => ({
 }));
 vi.mock("firebase/firestore", () => ({
   collection: vi.fn((_db: unknown, path: string) => ({ path })),
+  where: vi.fn((f: string, op: string, v: any) => ({ f, op, v })),
+  limit: vi.fn((n: number) => ({ n })),
   doc: vi.fn((arg1: any, path?: string) => {
     if (typeof path === "string") return { path, id: path.split("/").pop() };
     if (arg1 && typeof arg1.path === "string") {

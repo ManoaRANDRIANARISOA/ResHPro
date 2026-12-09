@@ -187,10 +187,10 @@ service cloud.firestore {
         && hasRole(['admin', 'direction', 'economat', 'resp_hebergement', 'resp_resto', 'cuisine', 'bar', 'comptoir', 'reception', 'comptable', 'serveur', 'chef_salle']);
     }
     match /tenants/{tenantId}/mouvements-stock/{docId} {
-      allow read: if inTenant(tenantId)
-        && hasRole(['admin', 'direction', 'economat', 'resp_hebergement', 'resp_resto', 'comptable']);
-      allow write: if inTenant(tenantId)
-        && hasRole(['admin', 'direction', 'economat', 'resp_hebergement', 'resp_resto', 'cuisine', 'bar', 'comptoir']);
+      allow read, create: if isSuperAdmin()
+        || (inTenant(tenantId)
+            && hasRole(['admin', 'direction', 'economat', 'resp_resto', 'cuisine', 'bar', 'comptoir', 'comptable', 'resp_hebergement']));
+      allow update, delete: if isSuperAdmin();
     }
 
     // Super-admin uniquement

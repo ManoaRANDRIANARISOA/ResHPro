@@ -7,7 +7,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { tenantKey } from "@/lib/queryKeys";
 import { fetchCollection, createDoc, updateTenantDoc, deleteTenantDoc, getTenantCollection, getTenantDoc, cleanData } from "./utils";
-import { where, runTransaction, doc } from "firebase/firestore";
+import { limit, QueryConstraint, where, runTransaction, doc } from "firebase/firestore";
 import { db } from "@/services/firebase";
 import { useCreateFacture, resolveCounterDescriptor } from "./factures";
 import { eachDayOfInterval, addDays } from "date-fns";
@@ -173,30 +173,68 @@ export function useRestoReservations() {
   });
 }
 
-export function useHebergementReservations() {
+export function useHebergementReservations(options?: {
+  dateFromISO?: string;
+  dateToISO?: string;
+  limitCount?: number;
+}) {
   const { tenantId } = useTenant();
   const { user } = useAuth();
+  const hasFilter = Boolean(options?.dateFromISO || options?.dateToISO || options?.limitCount);
   return useQuery({
-    queryKey: reservationsKeys.hebergement(tenantId, user?.uid),
+    queryKey: hasFilter
+      ? [
+          ...reservationsKeys.hebergement(tenantId, user?.uid),
+          options?.dateFromISO || "",
+          options?.dateToISO || "",
+          String(options?.limitCount ?? ""),
+        ]
+      : reservationsKeys.hebergement(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
-      return fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "hebergement"));
+      const constraints: QueryConstraint[] = [where("type", "==", "hebergement")];
+      if (options?.dateFromISO) constraints.push(where("dateDebut", ">=", options.dateFromISO));
+      if (options?.dateToISO) constraints.push(where("dateDebut", "<=", options.dateToISO));
+      if (options?.limitCount) constraints.push(limit(options.limitCount));
+      return fetchCollection<Reservation>(tenantId, "reservations", ...constraints);
     },
     enabled: !!tenantId,
   });
 }
 
+/**
+ * Charge les réservations restaurant du jour (UTC+3) via une requête bornée
+ * ±1 jour sur l'index composite `(type, dateDebut)` pour limiter les lectures Spark (M15).
+ */
+export async function fetchTodayRestoReservations(
+  tenantId: string,
+  now: Date = new Date()
+): Promise<Reservation[]> {
+  const todayYMD = toHotelYMD(now);
+  const startYMD = addDaysToYMD(todayYMD, -1);
+  const endYMD = addDaysToYMD(todayYMD, 2);
+  const startISO = `${startYMD}T00:00:00.000Z`;
+  const endISO = `${endYMD}T23:59:59.999Z`;
+
+  const bounded = await fetchCollection<Reservation>(
+    tenantId,
+    "reservations",
+    where("type", "==", "restaurant"),
+    where("dateDebut", ">=", startISO),
+    where("dateDebut", "<=", endISO)
+  );
+  return bounded.filter((r) => toHotelYMD(r.dateDebut) === todayYMD);
+}
+
 export function useTodayRestoReservations() {
   const { tenantId } = useTenant();
   const { user } = useAuth();
-  const todayYMD = toHotelYMD(new Date());
 
   return useQuery({
     queryKey: reservationsKeys.today(tenantId, user?.uid),
     queryFn: async () => {
       if (!tenantId) return [];
-      const all = await fetchCollection<Reservation>(tenantId, "reservations", where("type", "==", "restaurant"));
-      return all.filter((r) => toHotelYMD(r.dateDebut) === todayYMD);
+      return fetchTodayRestoReservations(tenantId);
     },
     enabled: !!tenantId,
   });
@@ -209,11 +247,14 @@ export function useCreateRestoReservation() {
   return useMutation({
     mutationFn: async (payload: Pick<Reservation, "clientId" | "dateDebut" | "heure" | "nbPersonnes" | "tableId">) => {
       if (!tenantId) throw new Error("Tenant ID is required");
+      const dateYMD = toHotelYMD(payload.dateDebut);
       const r: any = {
         type: "restaurant",
         statut: "confirmee",
         gracePeriodMinutes: 15,
         ...payload,
+        dateYMD,
+        moisYMD: dateYMD.slice(0, 7),
       };
       return createDoc<Reservation>(tenantId, "reservations", r);
     },
@@ -630,12 +671,14 @@ export async function executeCreateHebergementReservation(
   const primaryChambreId = chambreIds[0] || payload.chambreId || "";
 
   const createdBy = (payload as any).createdBy || userEmail || undefined;
+  const dateYMD = payload.dateDebut ? toHotelYMD(payload.dateDebut) : undefined;
   const r: any = {
     type: "hebergement",
     gracePeriodMinutes: 0,
     ...payload,
     chambreIds,
     chambreId: primaryChambreId,
+    ...(dateYMD ? { dateYMD, moisYMD: dateYMD.slice(0, 7) } : {}),
     ...(createdBy ? { createdBy } : {}),
   };
 
@@ -735,6 +778,11 @@ export async function executeUpdateHebergementReservation(
 ) {
   const { id, ...rawData } = payload;
   const data: Partial<Reservation> = { ...rawData };
+  if (data.dateDebut) {
+    const dateYMD = toHotelYMD(data.dateDebut);
+    data.dateYMD = dateYMD;
+    data.moisYMD = dateYMD.slice(0, 7);
+  }
 
   if (data.chambreIds && data.chambreIds.length > 0 && !data.chambreId) {
     data.chambreId = data.chambreIds[0];

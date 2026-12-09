@@ -6,7 +6,7 @@ import {
   initializeTestEnvironment,
   RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 
 const PROJECT_ID = "reshpro-staging";
@@ -357,5 +357,60 @@ describe("firestore.rules — Isolation multi-tenant & RBAC (C03, ADR-002)", () 
     await assertFails(setDoc(doc(serveurADb, lockPath), { reservationId: "hijack" }));
     await assertFails(getDoc(doc(receptionBDb, lockPath)));
     await assertFails(setDoc(doc(receptionBDb, lockPath), { reservationId: "cross-tenant" }));
+  });
+
+  it("rend /tenants/{tenantId}/mouvements-stock append-only pour les rôles métier et réserve update/delete à superAdmin (T05)", async () => {
+    const economatADb = testEnv
+      .authenticatedContext("u-eco", {
+        tenantId: "tenant-a",
+        role: "economat",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const adminADb = testEnv
+      .authenticatedContext("u-admin", {
+        tenantId: "tenant-a",
+        role: "admin",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const economatBDb = testEnv
+      .authenticatedContext("u-eco-b", {
+        tenantId: "tenant-b",
+        role: "economat",
+        subUntil: Date.now() + 86400_000,
+      })
+      .firestore();
+    const superDb = testEnv
+      .authenticatedContext("sa-1", { superAdmin: true })
+      .firestore();
+
+    const mvtPath = "tenants/tenant-a/mouvements-stock/mvt-1";
+
+    // economat peut créer et lire
+    await assertSucceeds(
+      setDoc(doc(economatADb, mvtPath), {
+        produitId: "prod-1",
+        type: "Consommation",
+        quantite: 2,
+        delta: -2,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      })
+    );
+    await assertSucceeds(getDoc(doc(economatADb, mvtPath)));
+
+    // Tenant étranger refusé en lecture et écriture
+    await assertFails(getDoc(doc(economatBDb, mvtPath)));
+    await assertFails(setDoc(doc(economatBDb, "tenants/tenant-a/mouvements-stock/mvt-2"), { quantite: 1 }));
+
+    // Append-only strict : même economat ou admin tenant ne peut ni modifier ni supprimer
+    await assertFails(updateDoc(doc(economatADb, mvtPath), { quantite: 99 }));
+    await assertFails(deleteDoc(doc(economatADb, mvtPath)));
+    await assertFails(updateDoc(doc(adminADb, mvtPath), { quantite: 99 }));
+    await assertFails(deleteDoc(doc(adminADb, mvtPath)));
+
+    // Super-Admin autorisé
+    await assertSucceeds(updateDoc(doc(superDb, mvtPath), { note: "Correction audit" }));
+    await assertSucceeds(deleteDoc(doc(superDb, mvtPath)));
   });
 });
