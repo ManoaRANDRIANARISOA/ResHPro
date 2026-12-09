@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -53,22 +54,62 @@ import {
 } from "@/services/api";
 import { useTenant } from "@/contexts/TenantContext";
 import { BulletinPaie, Employe, PrimeItem, ModePaiementSalaire } from "@shared/api";
+import { isPayrollBatchReady } from "@shared/domain/rhPayroll";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { printBulletinPaiePro, printLivreDePaie, exportToCSV } from "@/lib/export";
 
 export function PaieView() {
-  const { tenantConfig, publicConfig, config } = useTenant() as any;
+  const { publicConfig, config } = useTenant();
   const tenantData = { ...publicConfig, ...config };
 
   const [selectedMonth, setSelectedMonth] = useState<string>(
     format(new Date(), "yyyy-MM")
   );
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const { data: employes = [] } = useEmployes();
-  const { data: bulletins = [], isLoading } = useBulletinsPaie(selectedMonth);
-  const { data: avances = [] } = useAvancesSalaire(selectedMonth);
-  const { data: pointages = [] } = usePointages(selectedMonth);
+  const {
+    data: employes = [],
+    isLoading: isEmployesLoading,
+    isFetching: isEmployesFetching,
+    isError: isEmployesError,
+    error: employesError,
+  } = useEmployes();
+  const {
+    data: bulletins = [],
+    isLoading: isBulletinsLoading,
+    isFetching: isBulletinsFetching,
+    isError: isBulletinsError,
+    error: bulletinsError,
+  } = useBulletinsPaie(selectedMonth);
+  const {
+    data: avances = [],
+    isLoading: isAvancesLoading,
+    isFetching: isAvancesFetching,
+    isError: isAvancesError,
+    error: avancesError,
+  } = useAvancesSalaire(selectedMonth);
+  const {
+    data: pointages = [],
+    isLoading: isPointagesLoading,
+    isFetching: isPointagesFetching,
+    isError: isPointagesError,
+    error: pointagesError,
+  } = usePointages(selectedMonth);
+
+  const anyLoading =
+    isEmployesLoading || isBulletinsLoading || isAvancesLoading || isPointagesLoading;
+  const anyFetching =
+    isEmployesFetching || isBulletinsFetching || isAvancesFetching || isPointagesFetching;
+  const anyError =
+    isEmployesError || isBulletinsError || isAvancesError || isPointagesError;
+  const isPayrollDataReady = isPayrollBatchReady({
+    isLoading: anyLoading,
+    isFetching: anyFetching,
+    isError: anyError,
+  });
+  const firstSourceError =
+    employesError || bulletinsError || avancesError || pointagesError;
 
   const generateBatch = useGenerateBulletinsBatch();
   const updateBulletin = useUpdateBulletinPaie();
@@ -105,6 +146,16 @@ export function PaieView() {
   const totalNet = bulletins.reduce((acc, b) => acc + (b.salaireNet || 0), 0);
 
   function handleBatchGenerate() {
+    setActionError(null);
+    if (!isPayrollDataReady) {
+      setActionError(
+        anyError
+          ? "Impossible de générer les bulletins : une ou plusieurs sources RH sont en erreur."
+          : "Veuillez patienter jusqu'à la fin du chargement des données RH (salariés, avances, pointages, bulletins)."
+      );
+      return;
+    }
+
     if (
       window.confirm(
         `Voulez-vous générer automatiquement les fiches de paie pour tous les salariés actifs pour le mois de ${selectedMonth} ?`
@@ -122,7 +173,7 @@ export function PaieView() {
             alert(`Génération terminée : ${generated.length} fiches de paie générées pour ${selectedMonth}.`);
           },
           onError: (err: any) => {
-            alert(err?.message || "Erreur lors de la génération des bulletins.");
+            setActionError(err?.message || "Erreur lors de la génération des bulletins.");
           },
         }
       );
@@ -168,8 +219,13 @@ export function PaieView() {
   }
 
   function handleDelete(id: string) {
+    setActionError(null);
     if (window.confirm("Êtes-vous sûr de vouloir supprimer ce bulletin de paie ?")) {
-      deleteBulletin.mutate(id);
+      deleteBulletin.mutate(id, {
+        onError: (err: any) => {
+          setActionError(err?.message || "Impossible de supprimer ce bulletin.");
+        },
+      });
     }
   }
 
@@ -245,6 +301,18 @@ export function PaieView() {
 
   return (
     <Box>
+      {(anyError || actionError) && (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          onClose={() => setActionError(null)}
+        >
+          {actionError ||
+            (firstSourceError instanceof Error
+              ? firstSourceError.message
+              : "Erreur lors du chargement des données RH (employés, avances, pointages ou bulletins).")}
+        </Alert>
+      )}
       {/* KPI METRIC CARDS */}
       <Grid container spacing={2} mb={3}>
         <Grid item xs={12} sm={6} md={2.4}>
@@ -384,20 +452,34 @@ export function PaieView() {
               Export CSV
             </Button>
 
-            <Button
-              variant="contained"
-              startIcon={<Autorenew />}
-              onClick={handleBatchGenerate}
-              disabled={generateBatch.isPending}
-              sx={{
-                background: "linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)",
-                fontWeight: 700,
-              }}
+            <Tooltip
+              title={
+                anyError
+                  ? "Erreur de chargement des données RH"
+                  : !isPayrollDataReady
+                    ? "Chargement des données RH en cours..."
+                    : "Générer les bulletins manquants du mois"
+              }
             >
-              {generateBatch.isPending
-                ? "Calcul en cours..."
-                : "⚡ Générer les bulletins du mois"}
-            </Button>
+              <span>
+                <Button
+                  variant="contained"
+                  startIcon={<Autorenew />}
+                  onClick={handleBatchGenerate}
+                  disabled={!isPayrollDataReady || generateBatch.isPending}
+                  sx={{
+                    background: "linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)",
+                    fontWeight: 700,
+                  }}
+                >
+                  {generateBatch.isPending
+                    ? "Calcul en cours..."
+                    : !isPayrollDataReady && !anyError
+                      ? "Chargement RH..."
+                      : "⚡ Générer les bulletins du mois"}
+                </Button>
+              </span>
+            </Tooltip>
           </Stack>
         </Stack>
       </Paper>
@@ -564,14 +646,23 @@ export function PaieView() {
                           </Tooltip>
                         )}
 
-                        <Tooltip title="Supprimer">
-                          <IconButton
-                            size="small"
-                            color="error"
-                            onClick={() => handleDelete(b.id)}
-                          >
-                            <Delete fontSize="small" />
-                          </IconButton>
+                        <Tooltip
+                          title={
+                            b.statut === "paye"
+                              ? "Un bulletin déjà payé ne peut pas être supprimé"
+                              : "Supprimer"
+                          }
+                        >
+                          <span>
+                            <IconButton
+                              size="small"
+                              color="error"
+                              disabled={b.statut === "paye" || deleteBulletin.isPending}
+                              onClick={() => handleDelete(b.id)}
+                            >
+                              <Delete fontSize="small" />
+                            </IconButton>
+                          </span>
                         </Tooltip>
                       </Stack>
                     </TableCell>
@@ -579,7 +670,7 @@ export function PaieView() {
                 );
               })}
 
-              {bulletins.length === 0 && !isLoading && (
+              {bulletins.length === 0 && !isBulletinsLoading && (
                 <TableRow>
                   <TableCell colSpan={12} align="center" sx={{ py: 6 }}>
                     <Typography color="text.secondary" fontWeight={600} mb={1}>
@@ -589,7 +680,11 @@ export function PaieView() {
                       variant="contained"
                       startIcon={<Autorenew />}
                       onClick={handleBatchGenerate}
-                      disabled={generateBatch.isPending || employes.length === 0}
+                      disabled={
+                        !isPayrollDataReady ||
+                        generateBatch.isPending ||
+                        employes.length === 0
+                      }
                     >
                       Générer les bulletins de paie maintenant
                     </Button>

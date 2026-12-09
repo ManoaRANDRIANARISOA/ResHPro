@@ -17,8 +17,17 @@ import {
   updateTenantDoc,
   deleteTenantDoc,
   setDocWithId,
+  getTenantDoc,
+  cleanData,
 } from "./utils";
-import { where, QueryConstraint } from "firebase/firestore";
+import { where, QueryConstraint, runTransaction, deleteField } from "firebase/firestore";
+import { db } from "@/services/firebase";
+import {
+  computeEmployeePayroll,
+  filterEligibleAvancesForPayroll,
+  validateAvanceSalaireCreate,
+  validateAvanceSalaireUpdate,
+} from "@shared/domain/rhPayroll";
 import { addDays, format, parseISO, startOfWeek } from "date-fns";
 
 export const rhKeys = {
@@ -32,8 +41,14 @@ export const rhKeys = {
     tenantKey(tenantId, uid, "rh", "shifts", filters),
   pointagesPrefix: (tenantId?: string | null, uid?: string | null) =>
     tenantKey(tenantId, uid, "rh", "pointages"),
-  pointages: (tenantId?: string | null, uid?: string | null, mois?: string) =>
-    tenantKey(tenantId, uid, "rh", "pointages", mois),
+  pointages: (tenantId?: string | null, uid?: string | null, mois?: string | string[]) =>
+    tenantKey(
+      tenantId,
+      uid,
+      "rh",
+      "pointages",
+      Array.isArray(mois) ? [...new Set(mois)].sort().join(",") : mois
+    ),
   avancesPrefix: (tenantId?: string | null, uid?: string | null) =>
     tenantKey(tenantId, uid, "rh", "avances"),
   avances: (tenantId?: string | null, uid?: string | null, mois?: string) =>
@@ -222,55 +237,111 @@ export function useDeletePlanningShift() {
   });
 }
 
+export interface CopyWeekPlanningResult {
+  createdCount: number;
+  skippedCount: number;
+}
+
+function makeShiftDedupKey(
+  employeId: string,
+  date: string,
+  heureDebut: string,
+  heureFin: string
+): string {
+  return `${employeId}::${date}::${heureDebut}::${heureFin}`;
+}
+
+export async function executeCopyWeekPlanningMutation(
+  tenantId: string,
+  {
+    sourceStart,
+    targetStart,
+  }: {
+    sourceStart: string; // YYYY-MM-DD (lundi source)
+    targetStart: string; // YYYY-MM-DD (lundi cible)
+  }
+): Promise<CopyWeekPlanningResult> {
+  if (!tenantId) throw new Error("Tenant ID is required");
+
+  const sourceStartDate = parseISO(sourceStart);
+  const sourceEndDate = addDays(sourceStartDate, 6);
+  const targetStartDate = parseISO(targetStart);
+  const targetEndDate = addDays(targetStartDate, 6);
+
+  const [sourceShifts, existingTargetShifts] = await Promise.all([
+    fetchCollection<PlanningShift>(
+      tenantId,
+      "planning_shifts",
+      where("date", ">=", format(sourceStartDate, "yyyy-MM-dd")),
+      where("date", "<=", format(sourceEndDate, "yyyy-MM-dd"))
+    ),
+    fetchCollection<PlanningShift>(
+      tenantId,
+      "planning_shifts",
+      where("date", ">=", format(targetStartDate, "yyyy-MM-dd")),
+      where("date", "<=", format(targetEndDate, "yyyy-MM-dd"))
+    ),
+  ]);
+
+  if (!sourceShifts || sourceShifts.length === 0) {
+    throw new Error("Aucun shift trouvé sur la semaine source sélectionnée.");
+  }
+
+  const existingKeys = new Set<string>(
+    (existingTargetShifts || []).map((s) =>
+      makeShiftDedupKey(s.employeId, s.date, s.heureDebut, s.heureFin)
+    )
+  );
+
+  const shiftsToCreate: Omit<PlanningShift, "id">[] = [];
+  let skippedCount = 0;
+
+  for (const s of sourceShifts) {
+    const shiftDate = parseISO(s.date);
+    const dayOffset = Math.round(
+      (shiftDate.getTime() - sourceStartDate.getTime()) / (1000 * 60 * 60 * 24)
+    );
+    const targetDateStr = format(addDays(targetStartDate, dayOffset), "yyyy-MM-dd");
+    const dedupKey = makeShiftDedupKey(
+      s.employeId,
+      targetDateStr,
+      s.heureDebut,
+      s.heureFin
+    );
+
+    if (existingKeys.has(dedupKey)) {
+      skippedCount++;
+      continue;
+    }
+
+    existingKeys.add(dedupKey);
+    const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...rest } = s;
+    shiftsToCreate.push({
+      ...rest,
+      date: targetDateStr,
+      statut: "planifie",
+    });
+  }
+
+  for (const shift of shiftsToCreate) {
+    await createDoc<PlanningShift>(tenantId, "planning_shifts", shift);
+  }
+
+  return {
+    createdCount: shiftsToCreate.length,
+    skippedCount,
+  };
+}
+
 export function useCopyWeekPlanning() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async ({
-      sourceStart,
-      targetStart,
-    }: {
-      sourceStart: string; // YYYY-MM-DD (lundi source)
-      targetStart: string; // YYYY-MM-DD (lundi cible)
-    }) => {
-      if (!tenantId) throw new Error("Tenant ID is required");
-
-      const sourceStartDate = parseISO(sourceStart);
-      const sourceEndDate = addDays(sourceStartDate, 6);
-      const targetStartDate = parseISO(targetStart);
-
-      const sourceShifts = await fetchCollection<PlanningShift>(
-        tenantId,
-        "planning_shifts",
-        where("date", ">=", format(sourceStartDate, "yyyy-MM-dd")),
-        where("date", "<=", format(sourceEndDate, "yyyy-MM-dd"))
-      );
-
-      if (!sourceShifts || sourceShifts.length === 0) {
-        throw new Error("Aucun shift trouvé sur la semaine source sélectionnée.");
-      }
-
-      const newShifts: Omit<PlanningShift, "id">[] = sourceShifts.map((s) => {
-        const shiftDate = parseISO(s.date);
-        const dayOffset = Math.round(
-          (shiftDate.getTime() - sourceStartDate.getTime()) / (1000 * 60 * 60 * 24)
-        );
-        const newDate = addDays(targetStartDate, dayOffset);
-        const { id, createdAt, updatedAt, ...rest } = s;
-        return {
-          ...rest,
-          date: format(newDate, "yyyy-MM-dd"),
-          statut: "planifie",
-        };
-      });
-
-      for (const shift of newShifts) {
-        await createDoc<PlanningShift>(tenantId, "planning_shifts", shift);
-      }
-
-      return newShifts.length;
-    },
+    mutationFn: async (params: {
+      sourceStart: string;
+      targetStart: string;
+    }) => executeCopyWeekPlanningMutation(tenantId!, params),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: rhKeys.shiftsPrefix(tenantId, user?.uid) });
     },
@@ -281,23 +352,36 @@ export function useCopyWeekPlanning() {
 // 3. POINTAGES & PRÉSENCES
 // ==========================================
 
-export function usePointages(mois?: string) {
+export function normalizePointageMonths(mois?: string | string[]): string[] {
+  if (!mois) return [];
+  const raw = Array.isArray(mois) ? mois : [mois];
+  return Array.from(new Set(raw.filter((m) => typeof m === "string" && /^\d{4}-\d{2}$/.test(m)))).sort();
+}
+
+export function usePointages(mois?: string | string[]) {
   const { tenantId } = useTenant();
   const { user } = useAuth();
+  const months = normalizePointageMonths(mois);
   return useQuery({
-    queryKey: rhKeys.pointages(tenantId, user?.uid, mois),
+    queryKey: rhKeys.pointages(tenantId, user?.uid, months.length > 0 ? months : undefined),
     queryFn: async () => {
       if (!tenantId) return [];
       const constraints: QueryConstraint[] = [];
-      if (mois) {
-        constraints.push(where("date", ">=", `${mois}-01`));
-        constraints.push(where("date", "<=", `${mois}-31`));
+      if (months.length === 1) {
+        constraints.push(where("date", ">=", `${months[0]}-01`));
+        constraints.push(where("date", "<=", `${months[0]}-31`));
+      } else if (months.length > 1) {
+        constraints.push(where("date", ">=", `${months[0]}-01`));
+        constraints.push(where("date", "<=", `${months[months.length - 1]}-31`));
       }
       const list = await fetchCollection<PointagePresence>(
         tenantId,
         "pointages",
         ...constraints
       );
+      if (months.length > 1) {
+        return (list || []).filter((p) => months.some((m) => (p.date || "").startsWith(m)));
+      }
       return list || [];
     },
     enabled: !!tenantId,
@@ -352,19 +436,36 @@ export function useAvancesSalaire(mois?: string) {
   });
 }
 
+export async function executeCreateAvanceSalaireMutation(
+  tenantId: string,
+  payload: Omit<AvanceSalaire, "id">
+): Promise<AvanceSalaire> {
+  if (!tenantId) throw new Error("Tenant ID is required");
+  const validated = validateAvanceSalaireCreate(payload);
+  return await createDoc<AvanceSalaire>(tenantId, "avances_salaire", validated);
+}
+
 export function useCreateAvanceSalaire() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async (payload: Omit<AvanceSalaire, "id">) => {
-      if (!tenantId) throw new Error("Tenant ID is required");
-      return await createDoc<AvanceSalaire>(tenantId, "avances_salaire", payload);
-    },
+    mutationFn: async (payload: Omit<AvanceSalaire, "id">) =>
+      executeCreateAvanceSalaireMutation(tenantId!, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
   });
+}
+
+export async function executeUpdateAvanceSalaireMutation(
+  tenantId: string,
+  { id, ...data }: Partial<AvanceSalaire> & { id: string }
+): Promise<Partial<AvanceSalaire> & { id: string }> {
+  if (!tenantId) throw new Error("Tenant ID is required");
+  const validated = validateAvanceSalaireUpdate(data);
+  await updateTenantDoc(tenantId, "avances_salaire", id, validated);
+  return { id, ...validated };
 }
 
 export function useUpdateAvanceSalaire() {
@@ -372,14 +473,8 @@ export function useUpdateAvanceSalaire() {
   const { tenantId } = useTenant();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async ({
-      id,
-      ...data
-    }: Partial<AvanceSalaire> & { id: string }) => {
-      if (!tenantId) throw new Error("Tenant ID is required");
-      await updateTenantDoc(tenantId, "avances_salaire", id, data);
-      return { id, ...data };
-    },
+    mutationFn: async (payload: Partial<AvanceSalaire> & { id: string }) =>
+      executeUpdateAvanceSalaireMutation(tenantId!, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
@@ -462,220 +557,232 @@ export function useUpdateBulletinPaie() {
   });
 }
 
+export function buildDeterministicBulletinId(
+  periode: string,
+  employeId: string
+): string {
+  return `${periode}_${employeId}`;
+}
+
+export async function executeDeleteBulletinPaieMutation(
+  tenantId: string,
+  id: string
+): Promise<string> {
+  if (!tenantId) throw new Error("Tenant ID is required");
+
+  // Pré-recherche défensive des avances pointant vers ce bulletin (y compris si avanceIdsDeduites absent)
+  const linkedByQuery = await fetchCollection<AvanceSalaire>(
+    tenantId,
+    "avances_salaire",
+    where("bulletinPaieId", "==", id)
+  );
+
+  await runTransaction(db, async (transaction) => {
+    const bulletinRef = getTenantDoc(tenantId, "bulletins_paie", id);
+    const bulletinSnap = await transaction.get(bulletinRef);
+    if (!bulletinSnap.exists()) {
+      return;
+    }
+
+    const bulletin = bulletinSnap.data() as BulletinPaie;
+    if (bulletin.statut === "paye") {
+      throw new Error(
+        "Impossible de supprimer un bulletin de paie déjà marqué comme payé."
+      );
+    }
+
+    const candidateAvanceIds = Array.from(
+      new Set([
+        ...(Array.isArray(bulletin.avanceIdsDeduites)
+          ? bulletin.avanceIdsDeduites
+          : []),
+        ...(linkedByQuery || []).map((a) => a.id),
+      ].filter((avId): avId is string => Boolean(avId)))
+    );
+
+    const avanceRefs = candidateAvanceIds.map((avId) =>
+      getTenantDoc(tenantId, "avances_salaire", avId)
+    );
+    const avanceSnaps = await Promise.all(
+      avanceRefs.map((ref) => transaction.get(ref))
+    );
+
+    const nowIso = new Date().toISOString();
+    avanceSnaps.forEach((avSnap, idx) => {
+      if (!avSnap.exists()) return;
+      const avData = avSnap.data() as AvanceSalaire;
+      if (avData.statut === "deduit" || avData.bulletinPaieId === id) {
+        transaction.update(
+          avanceRefs[idx],
+          cleanData({
+            statut: "approuve",
+            bulletinPaieId: deleteField(),
+            updatedAt: nowIso,
+          })
+        );
+      }
+    });
+
+    transaction.delete(bulletinRef);
+  });
+
+  return id;
+}
+
 export function useDeleteBulletinPaie() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async (id: string) => {
-      if (!tenantId) throw new Error("Tenant ID is required");
-      await deleteTenantDoc(tenantId, "bulletins_paie", id);
-      return id;
-    },
+    mutationFn: async (id: string) =>
+      executeDeleteBulletinPaieMutation(tenantId!, id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: rhKeys.bulletinsPrefix(tenantId, user?.uid) });
+      qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });
     },
   });
 }
 
+export async function executeGenerateBulletinsBatchMutation(
+  tenantId: string,
+  {
+    periode,
+    employes,
+    avances,
+    pointages,
+  }: {
+    periode: string;
+    employes: Employe[];
+    avances: AvanceSalaire[];
+    pointages: PointagePresence[];
+  }
+): Promise<BulletinPaie[]> {
+  if (!tenantId) throw new Error("Tenant ID is required");
+
+  const existingBulletins = await fetchCollection<BulletinPaie>(
+    tenantId,
+    "bulletins_paie",
+    where("periode", "==", periode)
+  );
+
+  const existingByEmpMap = new Map<string, BulletinPaie>();
+  (existingBulletins || []).forEach((b) => existingByEmpMap.set(b.employeId, b));
+
+  const activeEmployes = (employes || []).filter((e) => e.statut === "actif");
+  const generatedList: BulletinPaie[] = [];
+  let seq = (existingBulletins || []).length + 1;
+
+  for (const emp of activeEmployes) {
+    if (existingByEmpMap.has(emp.id)) {
+      continue;
+    }
+
+    const deterministicId = buildDeterministicBulletinId(periode, emp.id);
+    const candidateAvances = filterEligibleAvancesForPayroll(
+      avances,
+      emp.id,
+      periode
+    );
+    const numeroSeq = String(seq).padStart(3, "0");
+    const numero = `PAY-${periode.replace("-", "")}-${numeroSeq}`;
+
+    const createdBulletin = await runTransaction<BulletinPaie | null>(
+      db,
+      async (transaction) => {
+        const bulletinRef = getTenantDoc(tenantId, "bulletins_paie", deterministicId);
+        const existingSnap = await transaction.get(bulletinRef);
+        if (existingSnap.exists()) {
+          // Idempotent : déjà généré en parallèle
+          return null;
+        }
+
+        const candidateRefs = candidateAvances
+          .filter((a): a is AvanceSalaire & { id: string } => Boolean(a.id))
+          .map((a) => ({
+            avance: a,
+            ref: getTenantDoc(tenantId, "avances_salaire", a.id),
+          }));
+
+        const avanceSnaps = await Promise.all(
+          candidateRefs.map((entry) => transaction.get(entry.ref))
+        );
+
+        const verifiedAvances: AvanceSalaire[] = [];
+        const refsToMarkDeduit: ReturnType<typeof getTenantDoc>[] = [];
+
+        avanceSnaps.forEach((snap, idx) => {
+          if (!snap.exists()) return;
+          const data = snap.data() as AvanceSalaire;
+          if (
+            data.employeId === emp.id &&
+            data.moisConcerne === periode &&
+            data.statut === "approuve" &&
+            !data.bulletinPaieId &&
+            typeof data.montant === "number" &&
+            Number.isFinite(data.montant) &&
+            data.montant > 0
+          ) {
+            verifiedAvances.push({ ...data, id: candidateRefs[idx].avance.id });
+            refsToMarkDeduit.push(candidateRefs[idx].ref);
+          }
+        });
+
+        const nowIso = new Date().toISOString();
+        const payrollPayload = computeEmployeePayroll({
+          employe: emp,
+          periode,
+          pointages,
+          avances: verifiedAvances,
+          numero,
+          dateEmission: nowIso,
+        });
+
+        const docData = cleanData({
+          ...payrollPayload,
+          tenantId,
+          createdAt: nowIso,
+        });
+
+        transaction.set(bulletinRef, docData);
+        for (const avRef of refsToMarkDeduit) {
+          transaction.update(
+            avRef,
+            cleanData({
+              statut: "deduit",
+              bulletinPaieId: deterministicId,
+              updatedAt: nowIso,
+            })
+          );
+        }
+
+        return { id: deterministicId, ...docData } as BulletinPaie;
+      }
+    );
+
+    if (createdBulletin) {
+      generatedList.push(createdBulletin);
+      existingByEmpMap.set(emp.id, createdBulletin);
+      seq++;
+    }
+  }
+
+  return generatedList;
+}
+
 /**
- * Générateur en lot (Batch) des bulletins de paie pour un mois donné
+ * Générateur en lot (Batch) des bulletins de paie pour un mois donné (E14, E15, E16)
  */
 export function useGenerateBulletinsBatch() {
   const qc = useQueryClient();
   const { tenantId } = useTenant();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async ({
-      periode, // YYYY-MM
-      employes,
-      avances,
-      pointages,
-    }: {
+    mutationFn: async (params: {
       periode: string;
       employes: Employe[];
       avances: AvanceSalaire[];
       pointages: PointagePresence[];
-    }) => {
-      if (!tenantId) throw new Error("Tenant ID is required");
-
-      const existingBulletins = await fetchCollection<BulletinPaie>(
-        tenantId,
-        "bulletins_paie",
-        where("periode", "==", periode)
-      );
-
-      const existingMap = new Map<string, BulletinPaie>();
-      existingBulletins.forEach((b) => existingMap.set(b.employeId, b));
-
-      const activeEmployes = employes.filter((e) => e.statut === "actif");
-      const generatedList: BulletinPaie[] = [];
-
-      let seq = existingBulletins.length + 1;
-
-      for (const emp of activeEmployes) {
-        if (existingMap.has(emp.id)) {
-          // Déjà généré pour cet employé
-          continue;
-        }
-
-        // 1. Calcul des heures à partir des pointages du mois si existants
-        const empPointages = pointages.filter(
-          (p) => p.employeId === emp.id && p.date.startsWith(periode)
-        );
-        const heuresNormales = empPointages.reduce(
-          (acc, p) => acc + (p.heuresNormales || 0),
-          0
-        ) || 173.33; // 173.33h par défaut si mois complet temps plein
-        const heuresSupTotales = empPointages.reduce(
-          (acc, p) => acc + (p.heuresSup || 0),
-          0
-        );
-
-        // Taux horaire de base
-        const tauxH = emp.tauxHoraire || Math.round(emp.salaireBase / 173.33);
-
-        // Majoration HS (barème : 25% les premières 8h, 50% au-delà)
-        const hs25 = Math.min(heuresSupTotales, 8);
-        const hs50 = Math.max(0, heuresSupTotales - 8);
-        const montantHs = Math.round(hs25 * tauxH * 1.25 + hs50 * tauxH * 1.5);
-
-        // 2. Avances / acomptes approuvés pour ce mois
-        const empAvances = avances.filter(
-          (a) =>
-            a.employeId === emp.id &&
-            a.moisConcerne === periode &&
-            (a.statut === "approuve" || a.statut === "en_attente")
-        );
-        const totalAvances = empAvances.reduce((acc, a) => acc + a.montant, 0);
-
-        // 3. Primes par défaut (Prime d'ancienneté ou assiduité de base si applicable)
-        const primes: PrimeItem[] = [];
-        const totalPrimes = primes.reduce((acc, p) => acc + p.montant, 0);
-
-        // 4. Salaire Brut
-        const salaireBrut = emp.salaireBase + montantHs + totalPrimes;
-
-        // 5. Cotisations salariales selon paramétrage de l'employé
-        const cotisations: CotisationItem[] = [];
-        let totalCotisations = 0;
-
-        if (emp.assujettiCnaps) {
-          const tauxCnaps = emp.tauxCnapsSalarial || 0.01; // 1%
-          // Plafond CNaPS standard ou calcul direct
-          const montantCnaps = Math.round(salaireBrut * tauxCnaps);
-          cotisations.push({
-            nom: "CNaPS (1% Salarié)",
-            base: salaireBrut,
-            taux: tauxCnaps * 100,
-            montant: montantCnaps,
-          });
-          totalCotisations += montantCnaps;
-        }
-
-        if (emp.assujettiOstie) {
-          const tauxOstie = emp.tauxOstieSalarial || 0.01; // 1%
-          const montantOstie = Math.round(salaireBrut * tauxOstie);
-          cotisations.push({
-            nom: "OSTIE / Santé (1% Salarié)",
-            base: salaireBrut,
-            taux: tauxOstie * 100,
-            montant: montantOstie,
-          });
-          totalCotisations += montantOstie;
-        }
-
-        // 6. IRSA (Impôt sur le Revenu des Salariés)
-        let irsa = 0;
-        if (emp.assujettiIrsa) {
-          const baseImposable = Math.max(0, salaireBrut - totalCotisations);
-          // Barème progressif simplifié Madagascar ou forfait dégressif
-          if (baseImposable > 600000) {
-            irsa = Math.round((baseImposable - 600000) * 0.2 + 25000);
-          } else if (baseImposable > 500000) {
-            irsa = Math.round((baseImposable - 500000) * 0.15 + 10000);
-          } else if (baseImposable > 400000) {
-            irsa = Math.round((baseImposable - 400000) * 0.1 + 3000);
-          } else if (baseImposable > 350000) {
-            irsa = Math.round((baseImposable - 350000) * 0.05);
-          } else {
-            irsa = 2000; // Impôt minimum de perception
-          }
-
-          // Déduction pour charges de famille (ex: 2 000 Ar par enfant)
-          const deductionEnfants = (emp.nbEnfantsCharge || 0) * 2000;
-          irsa = Math.max(2000, irsa - deductionEnfants);
-        }
-
-        // 7. Retenues totales et Net à payer
-        const totalRetenues = totalCotisations + irsa + totalAvances;
-        const salaireNet = Math.max(0, salaireBrut - totalRetenues);
-
-        const numeroSeq = String(seq).padStart(3, "0");
-        const numero = `PAY-${periode.replace("-", "")}-${numeroSeq}`;
-        seq++;
-
-        // Détails paiement formaté
-        let detailsPaiement = "";
-        if (emp.modePaiement === "mobile_money") {
-          detailsPaiement = `${emp.coordonneesPaiement?.fournisseurMobile || "Mobile Money"} : ${emp.coordonneesPaiement?.numeroMobile || emp.telephone}`;
-        } else if (emp.modePaiement === "virement") {
-          detailsPaiement = `${emp.coordonneesPaiement?.banque || "Banque"} - RIB : ${emp.coordonneesPaiement?.rib || "À fournir"}`;
-        } else {
-          detailsPaiement = "Paiement en espèces contre décharge";
-        }
-
-        const newBulletin: Omit<BulletinPaie, "id"> = {
-          numero,
-          employeId: emp.id,
-          employeNom: `${emp.nom} ${emp.prenom}`.trim(),
-          employeMatricule: emp.matricule,
-          poste: emp.poste,
-          departement: emp.departement,
-          periode,
-          dateEmission: new Date().toISOString(),
-          heuresNormales,
-          heuresSup25: hs25,
-          heuresSup50: hs50,
-          heuresSup100: 0,
-          salaireBase: emp.salaireBase,
-          montantHeuresSup: montantHs,
-          primes,
-          totalPrimes,
-          avantagesEnNature: 0,
-          salaireBrut,
-          cotisationsSalariales: cotisations,
-          totalCotisationsSalariales: totalCotisations,
-          irsa,
-          avancesDeduites: totalAvances,
-          retenuesAbsences: 0,
-          autresRetenues: 0,
-          totalRetenues,
-          salaireNet,
-          modePaiement: emp.modePaiement,
-          detailsPaiement,
-          statut: "brouillon",
-        };
-
-        const created = await createDoc<BulletinPaie>(
-          tenantId,
-          "bulletins_paie",
-          newBulletin
-        );
-        generatedList.push(created);
-
-        // Mettre à jour les avances comme déduites
-        for (const av of empAvances) {
-          if (av.id && av.statut !== "deduit") {
-            await updateTenantDoc(tenantId, "avances_salaire", av.id, {
-              statut: "deduit",
-            });
-          }
-        }
-      }
-
-      return generatedList;
-    },
+    }) => executeGenerateBulletinsBatchMutation(tenantId!, params),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: rhKeys.bulletinsPrefix(tenantId, user?.uid) });
       qc.invalidateQueries({ queryKey: rhKeys.avancesPrefix(tenantId, user?.uid) });

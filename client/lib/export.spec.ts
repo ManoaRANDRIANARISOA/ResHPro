@@ -229,4 +229,67 @@ describe("client/lib/export — Sécurisation HTML & CSV (E01, M12)", () => {
     }
     expect(writtenHtml[1]).toContain("&lt;script&gt;alert(&quot;client&quot;)&lt;/script&gt;");
   });
+
+  it("printBulletinPaiePro (E16, §10.6) : affiche les montants HS persistés et conserve 0 h explicite", () => {
+    const writtenHtml: string[] = [];
+    vi.stubGlobal("window", {
+      open: () => ({
+        document: {
+          write: (html: string) => writtenHtml.push(html),
+          close: vi.fn(),
+        },
+        focus: vi.fn(),
+        print: vi.fn(),
+      }),
+    });
+
+    printBulletinPaiePro(
+      {
+        id: "2026-12_e1",
+        numero: "PAY-202612-001",
+        employeId: "e1",
+        employeNom: "RAZAFY Jean",
+        employeMatricule: "EMP-001",
+        poste: "Serveur",
+        departement: "restaurant",
+        periode: "2026-12",
+        dateEmission: "2026-12-31T00:00:00.000Z",
+        heuresNormales: 0,
+        hasPointagesSurPeriode: true,
+        heuresSup25: 8,
+        heuresSup50: 2,
+        heuresSup100: 0,
+        tauxHoraireApplique: 2000,
+        salaireBase: 173330,
+        montantHeuresSup: 26000,
+        montantHeuresSup25: 20000,
+        montantHeuresSup50: 6000,
+        montantHeuresSup100: 0,
+        primes: [],
+        totalPrimes: 0,
+        avantagesEnNature: 0,
+        salaireBrut: 199330,
+        cotisationsSalariales: [],
+        totalCotisationsSalariales: 0,
+        irsa: 0,
+        avancesDeduites: 0,
+        retenuesAbsences: 0,
+        autresRetenues: 0,
+        totalRetenues: 0,
+        salaireNet: 199330,
+        modePaiement: "especes",
+        statut: "brouillon",
+      },
+      { nom: "Hotel Test" }
+    );
+
+    expect(writtenHtml).toHaveLength(1);
+    const html = writtenHtml[0];
+    // Conserve 0 h explicite (jamais remplacé par 173.33 h)
+    expect(html).toContain(">0 h<");
+    expect(html).not.toContain("173.33 h");
+    // Affiche strictement les tranches HS persistées (tauxHoraireApplique: 2000 -> 20 000 / 6 000)
+    expect(html).toContain((20000).toLocaleString("fr-FR"));
+    expect(html).toContain((6000).toLocaleString("fr-FR"));
+  });
 });

@@ -1,5 +1,6 @@
 import { Facture, Client, BulletinPaie, Employe, PlanningShift } from "@shared/api";
 import { TenantConfig, TenantPublicConfig } from "@shared/tenant";
+import { resolveBulletinDisplayBreakdown } from "@shared/domain/rhPayroll";
 import { escapeHtml, formatCsvCell, sanitizeImageUrl } from "./exportSanitizers";
 
 export { escapeHtml, formatCsvCell, sanitizeImageUrl };
@@ -824,6 +825,7 @@ export function printBulletinPaiePro(
   };
   const modePaiementLabel = escapeHtml(paymentLabels[bulletin.modePaiement] || bulletin.modePaiement);
   const safeBulletinNumero = escapeHtml(bulletin.numero);
+  const breakdown = resolveBulletinDisplayBreakdown(bulletin, employe);
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -1200,7 +1202,7 @@ export function printBulletinPaiePro(
             </tr>
             <tr>
               <td>Salaire de base contractuel</td>
-              <td class="text-center">${bulletin.heuresNormales || 173.33} h</td>
+              <td class="text-center">${breakdown.heuresNormales} h</td>
               <td class="text-center">—</td>
               <td class="text-right">${bulletin.salaireBase.toLocaleString('fr-FR')}</td>
               <td class="text-right">—</td>
@@ -1210,7 +1212,7 @@ export function printBulletinPaiePro(
                 <td>Heures supplémentaires (+25%)</td>
                 <td class="text-center">${bulletin.heuresSup25} h</td>
                 <td class="text-center">+25%</td>
-                <td class="text-right">${Math.round(bulletin.heuresSup25 * (bulletin.salaireBase / 173.33) * 1.25).toLocaleString('fr-FR')}</td>
+                <td class="text-right">${breakdown.montantHeuresSup25.toLocaleString('fr-FR')}</td>
                 <td class="text-right">—</td>
               </tr>
             ` : ''}
@@ -1219,7 +1221,16 @@ export function printBulletinPaiePro(
                 <td>Heures supplémentaires (+50%)</td>
                 <td class="text-center">${bulletin.heuresSup50} h</td>
                 <td class="text-center">+50%</td>
-                <td class="text-right">${Math.round(bulletin.heuresSup50 * (bulletin.salaireBase / 173.33) * 1.5).toLocaleString('fr-FR')}</td>
+                <td class="text-right">${breakdown.montantHeuresSup50.toLocaleString('fr-FR')}</td>
+                <td class="text-right">—</td>
+              </tr>
+            ` : ''}
+            ${(bulletin.heuresSup100 || 0) > 0 ? `
+              <tr>
+                <td>Heures supplémentaires (+100%)</td>
+                <td class="text-center">${bulletin.heuresSup100} h</td>
+                <td class="text-center">+100%</td>
+                <td class="text-right">${breakdown.montantHeuresSup100.toLocaleString('fr-FR')}</td>
                 <td class="text-right">—</td>
               </tr>
             ` : ''}

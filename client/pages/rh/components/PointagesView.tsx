@@ -53,6 +53,14 @@ import {
 } from "@/services/api";
 import { PointagePresence, Employe, PlanningShift } from "@shared/api";
 import {
+  clearPointageDraftForDate,
+  countUnsavedPointageDraftsForDate,
+  getPointageDraft,
+  getPointageMonthsForRange,
+  makePointageDraftKey,
+  setPointageDraftField,
+} from "@shared/domain/pointageDrafts";
+import {
   format,
   parseISO,
   addDays,
@@ -78,9 +86,6 @@ export function PointagesView() {
 
   const currentMonthStr = format(dateRef, "yyyy-MM");
   const currentDateStr = format(dateRef, "yyyy-MM-dd");
-
-  const { data: employes = [] } = useEmployes();
-  const { data: pointages = [], isLoading: isPointagesLoading } = usePointages(currentMonthStr);
 
   // Shifts selon le mode
   const { startDateStr, endDateStr, titleLabel } = useMemo(() => {
@@ -109,6 +114,18 @@ export function PointagesView() {
       };
     }
   }, [viewMode, dateRef, currentDateStr]);
+
+  // §10.6 : en vue semaine à cheval sur 2 mois, charger les deux mois concernés
+  const monthsToFetch = useMemo(
+    () =>
+      viewMode === "week"
+        ? getPointageMonthsForRange(startDateStr, endDateStr)
+        : [currentMonthStr],
+    [viewMode, startDateStr, endDateStr, currentMonthStr]
+  );
+
+  const { data: employes = [] } = useEmployes();
+  const { data: pointages = [], isLoading: isPointagesLoading } = usePointages(monthsToFetch);
 
   const { data: shifts = [] } = usePlanningShifts({
     dateDebut: startDateStr,
@@ -170,7 +187,8 @@ export function PointagesView() {
       const plannedShift = shifts.find(
         (s) => s.employeId === emp.id && s.date === currentDateStr
       );
-      const local = dailyEntries[emp.id] || {};
+      const local = getPointageDraft(dailyEntries, currentDateStr, emp.id);
+      const isDirty = Boolean(dailyEntries[makePointageDraftKey(currentDateStr, emp.id)]);
 
       const heureArrivee = local.heureArriveeReelle ?? recorded?.heureArriveeReelle ?? plannedShift?.heureDebut ?? "08:00";
       const heureDepart = local.heureDepartReelle ?? recorded?.heureDepartReelle ?? plannedShift?.heureFin ?? "16:30";
@@ -204,6 +222,8 @@ export function PointagesView() {
 
       return {
         employe: emp,
+        dateStr: currentDateStr,
+        isDirty,
         plannedShift,
         recorded,
         heureArrivee,
@@ -216,21 +236,23 @@ export function PointagesView() {
     });
   }, [activeEmployes, pointages, shifts, currentDateStr, dailyEntries]);
 
+  const unsavedCountForCurrentDate = useMemo(
+    () => countUnsavedPointageDraftsForDate(dailyEntries, currentDateStr),
+    [dailyEntries, currentDateStr]
+  );
+
   function handleFieldChange(empId: string, field: keyof PointagePresence, value: any) {
-    setDailyEntries((prev) => ({
-      ...prev,
-      [empId]: {
-        ...prev[empId],
-        [field]: value,
-      },
-    }));
+    setDailyEntries((prev) =>
+      setPointageDraftField(prev, currentDateStr, empId, field, value)
+    );
   }
 
-  function handleSaveRow(row: any) {
+  function handleSaveRow(row: (typeof pointageRows)[number]) {
+    const targetDateStr = row.dateStr || currentDateStr;
     const payload: Partial<PointagePresence> & { employeId: string; date: string } = {
       employeId: row.employe.id,
       employeNom: `${row.employe.nom} ${row.employe.prenom}`.trim(),
-      date: currentDateStr,
+      date: targetDateStr,
       heureArriveeReelle: row.heureArrivee,
       heureDepartReelle: row.heureDepart,
       heuresNormales: row.heuresNormales,
@@ -241,11 +263,9 @@ export function PointagesView() {
 
     savePointage.mutate(payload, {
       onSuccess: () => {
-        setDailyEntries((prev) => {
-          const next = { ...prev };
-          delete next[row.employe.id];
-          return next;
-        });
+        setDailyEntries((prev) =>
+          clearPointageDraftForDate(prev, targetDateStr, row.employe.id)
+        );
       },
     });
   }
@@ -256,9 +276,13 @@ export function PointagesView() {
     });
   }
 
-  // Monthly stats
-  const totalHsMois = pointages.reduce((acc, p) => acc + (p.heuresSup || 0), 0);
-  const totalRetardsMois = pointages.filter((p) => (p.retardMinutes || 0) > 0).length;
+  // Monthly stats (filtrées strictement sur currentMonthStr même si la vue semaine charge 2 mois)
+  const monthlyPointages = useMemo(
+    () => pointages.filter((p) => (p.date || "").startsWith(currentMonthStr)),
+    [pointages, currentMonthStr]
+  );
+  const totalHsMois = monthlyPointages.reduce((acc, p) => acc + (p.heuresSup || 0), 0);
+  const totalRetardsMois = monthlyPointages.filter((p) => (p.retardMinutes || 0) > 0).length;
 
   return (
     <Box>
@@ -331,6 +355,15 @@ export function PointagesView() {
                 <MenuItem value="direction">Direction</MenuItem>
               </Select>
             </FormControl>
+
+            {viewMode === "day" && unsavedCountForCurrentDate > 0 && (
+              <Chip
+                size="small"
+                color="warning"
+                label={`${unsavedCountForCurrentDate} modif. non enregistrée${unsavedCountForCurrentDate > 1 ? "s" : ""}`}
+                sx={{ fontWeight: 700 }}
+              />
+            )}
 
             {viewMode === "day" && (
               <Button
@@ -492,9 +525,20 @@ export function PointagesView() {
                   </TableCell>
 
                   <TableCell align="right">
-                    <IconButton size="small" color="primary" onClick={() => handleSaveRow(row)}>
-                      <CheckCircle />
-                    </IconButton>
+                    <Stack direction="row" spacing={0.5} justifyContent="flex-end" alignItems="center">
+                      {row.isDirty && (
+                        <Chip
+                          size="small"
+                          color="warning"
+                          variant="outlined"
+                          label="Modifié"
+                          sx={{ height: 20, fontSize: "0.68rem", fontWeight: 700 }}
+                        />
+                      )}
+                      <IconButton size="small" color="primary" onClick={() => handleSaveRow(row)}>
+                        <CheckCircle />
+                      </IconButton>
+                    </Stack>
                   </TableCell>
                 </TableRow>
               ))}
@@ -612,7 +656,7 @@ export function PointagesView() {
 
             <TableBody>
               {activeEmployes.map((emp) => {
-                const empPointages = pointages.filter((p) => p.employeId === emp.id);
+                const empPointages = monthlyPointages.filter((p) => p.employeId === emp.id);
                 const workedDays = empPointages.filter((p) => p.statut === "present" || p.statut === "retard").length;
                 const totalHNorm = empPointages.reduce((sum, p) => sum + (p.heuresNormales || 0), 0);
                 const totalHS = empPointages.reduce((sum, p) => sum + (p.heuresSup || 0), 0);

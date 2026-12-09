@@ -697,6 +697,7 @@ export interface AvanceSalaire {
   statut: "en_attente" | "approuve" | "deduit" | "refuse";
   modeVersement: ModePaiementSalaire;
   referencePaiement?: string;
+  bulletinPaieId?: string;
   notes?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -728,11 +729,17 @@ export interface BulletinPaie {
   dateEmission: string; // ISO
   datePaiement?: string; // ISO
   heuresNormales: number;
+  hasPointagesSurPeriode?: boolean;
   heuresSup25: number;
   heuresSup50: number;
   heuresSup100: number;
+  tauxHoraireApplique?: number;
   salaireBase: number;
   montantHeuresSup: number;
+  montantHeuresSup25?: number;
+  montantHeuresSup50?: number;
+  montantHeuresSup100?: number;
+  avanceIdsDeduites?: string[];
   primes: PrimeItem[];
   totalPrimes: number;
   avantagesEnNature: number;

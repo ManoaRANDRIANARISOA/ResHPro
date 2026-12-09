@@ -326,8 +326,10 @@ export function PlanningView() {
           targetStart: mondayStr,
         },
         {
-          onSuccess: (count) => {
-            alert(`Succès : ${count} créneaux ont été dupliqués.`);
+          onSuccess: (res) => {
+            alert(
+              `Succès : ${res.createdCount} créneau(x) dupliqué(s)${res.skippedCount > 0 ? ` (${res.skippedCount} déjà existant(s) ignoré(s))` : ""}.`
+            );
           },
           onError: (err: any) => {
             alert(err?.message || "Erreur lors de la duplication.");

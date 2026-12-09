@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -44,6 +45,7 @@ import {
   useDeleteAvanceSalaire,
 } from "@/services/api";
 import { AvanceSalaire, Employe, ModePaiementSalaire } from "@shared/api";
+import { validateAvanceSalaireCreate } from "@shared/domain/rhPayroll";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 
@@ -60,6 +62,8 @@ export function AvancesView() {
   const deleteAvance = useDeleteAvanceSalaire();
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const initialForm: Omit<AvanceSalaire, "id"> = {
     employeId: "",
@@ -88,6 +92,7 @@ export function AvancesView() {
 
   function handleOpenCreate() {
     const firstEmp = employes[0];
+    setFormError(null);
     setForm({
       ...initialForm,
       employeId: firstEmp?.id || "",
@@ -99,14 +104,36 @@ export function AvancesView() {
   }
 
   function handleCreate() {
-    if (!form.employeId || !form.montant) return;
-    createAvance.mutate(form, {
-      onSuccess: () => setModalOpen(false),
+    setFormError(null);
+    let validated: Omit<AvanceSalaire, "id">;
+    try {
+      validated = validateAvanceSalaireCreate(form);
+    } catch (err: any) {
+      setFormError(err?.message || "Données d'avance invalides.");
+      return;
+    }
+
+    createAvance.mutate(validated, {
+      onSuccess: () => {
+        setFormError(null);
+        setModalOpen(false);
+      },
+      onError: (err: any) => {
+        setFormError(err?.message || "Impossible d'enregistrer l'avance.");
+      },
     });
   }
 
   function handleUpdateStatut(id: string, statut: AvanceSalaire["statut"]) {
-    updateAvance.mutate({ id, statut });
+    setActionError(null);
+    updateAvance.mutate(
+      { id, statut },
+      {
+        onError: (err: any) => {
+          setActionError(err?.message || "Impossible de mettre à jour le statut.");
+        },
+      }
+    );
   }
 
   function handleDelete(id: string) {
@@ -117,6 +144,11 @@ export function AvancesView() {
 
   return (
     <Box>
+      {actionError && (
+        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setActionError(null)}>
+          {actionError}
+        </Alert>
+      )}
       {/* KPI STATS */}
       <Grid container spacing={2} mb={3}>
         <Grid item xs={12} sm={4}>
@@ -366,6 +398,7 @@ export function AvancesView() {
         <Divider />
         <DialogContent sx={{ pt: 2 }}>
           <Stack spacing={2.5}>
+            {formError && <Alert severity="error">{formError}</Alert>}
             <TextField
               select
               label="Salarié bénéficiaire"
@@ -398,8 +431,12 @@ export function AvancesView() {
                   required
                   fullWidth
                   size="small"
-                  value={form.montant}
-                  onChange={(e) => setForm({ ...form, montant: Number(e.target.value) })}
+                  inputProps={{ min: 1, step: "any" }}
+                  value={Number.isFinite(form.montant) ? form.montant : ""}
+                  onChange={(e) => {
+                    const parsed = e.target.value === "" ? NaN : Number(e.target.value);
+                    setForm({ ...form, montant: parsed });
+                  }}
                 />
               </Grid>
               <Grid item xs={12} sm={6}>
@@ -463,7 +500,12 @@ export function AvancesView() {
           <Button
             variant="contained"
             onClick={handleCreate}
-            disabled={!form.employeId || !form.montant || createAvance.isPending}
+            disabled={
+              !form.employeId ||
+              !Number.isFinite(form.montant) ||
+              form.montant <= 0 ||
+              createAvance.isPending
+            }
             sx={{ fontWeight: 700 }}
           >
             Enregistrer l'avance
