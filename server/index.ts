@@ -55,6 +55,31 @@ export function createServer(options?: CreateServerOptions) {
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
+  // Compatibilité serverless-http (Netlify Functions) : Express 5 / body-parser laisse un Buffer brut
+  // lorsque serverless-http pré-remplit req.body ; on le décode proprement selon Content-Type.
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (Buffer.isBuffer(req.body) || typeof req.body === "string") {
+      const contentType = String(req.headers["content-type"] || "").toLowerCase();
+      const rawText = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : req.body;
+      if (!rawText.trim()) {
+        req.body = {};
+      } else if (contentType.includes("application/json")) {
+        try {
+          req.body = JSON.parse(rawText);
+        } catch {
+          const syntaxErr = new SyntaxError("JSON invalide") as SyntaxError & {
+            status?: number;
+          };
+          syntaxErr.status = 400;
+          return next(syntaxErr);
+        }
+      } else if (contentType.includes("application/x-www-form-urlencoded")) {
+        req.body = Object.fromEntries(new URLSearchParams(rawText));
+      }
+    }
+    next();
+  });
+
   // Health check
   app.get("/health", (_req, res) => res.status(200).send("OK"));
 

@@ -1,6 +1,7 @@
 import http from "node:http";
 import os from "node:os";
 import { describe, it, expect, afterEach, vi } from "vitest";
+import serverless from "serverless-http";
 import { createServer } from "./index";
 
 function requestApp(
@@ -113,5 +114,46 @@ describe("Lot 0 — Express Server Isolation (M18 & firebaseAdmin lazy)", () => 
     expect(errRes.text).not.toContain("supersecret_token");
     expect(errRes.text).not.toContain("index.spec.ts");
     expect(consoleSpy).toHaveBeenCalled();
+  });
+
+  it("décode proprement les corps JSON via serverless-http (Netlify Functions) et rejette le JSON invalide en 400", async () => {
+    const app = createServer({
+      configureRoutes: (expressApp) => {
+        expressApp.post("/api/__test-echo", (req, res) => {
+          res.json({ received: req.body });
+        });
+      },
+    });
+    const handler = serverless(app);
+
+    const okResp = (await handler(
+      {
+        httpMethod: "POST",
+        path: "/api/__test-echo",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tenantId: "demo", flag: true }),
+        isBase64Encoded: false,
+      } as any,
+      {} as any
+    )) as { statusCode: number; body: string };
+
+    expect(okResp.statusCode).toBe(200);
+    expect(JSON.parse(okResp.body)).toEqual({
+      received: { tenantId: "demo", flag: true },
+    });
+
+    const badResp = (await handler(
+      {
+        httpMethod: "POST",
+        path: "/api/__test-echo",
+        headers: { "content-type": "application/json" },
+        body: "{bad-json",
+        isBase64Encoded: false,
+      } as any,
+      {} as any
+    )) as { statusCode: number; body: string };
+
+    expect(badResp.statusCode).toBe(400);
+    expect(JSON.parse(badResp.body).success).toBe(false);
   });
 });
