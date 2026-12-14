@@ -48,10 +48,11 @@ export async function fetchAllTenantsSummary() {
   return results.filter((t): t is NonNullable<typeof t> => t !== null);
 }
 
-export function useAllTenants() {
+export function useAllTenants(enabled = true) {
   return useQuery({
     queryKey: ["superadmin", "tenants"],
     queryFn: fetchAllTenantsSummary,
+    enabled,
   });
 }
 

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-dom";
 import NotFound from "./pages/NotFound";
+import TenantAccessPortal from "./pages/TenantAccessPortal";
 import { ThemeProvider, CssBaseline, createTheme } from "@mui/material";
 import { theme as defaultTheme } from "@/theme/mui";
 import { AppLayout } from "@/layout/AppLayout";
@@ -28,6 +29,7 @@ import AdminPage from "@/pages/Admin";
 import RestoStock from "@/pages/restaurant/Stock";
 import RouteGuard from "@/components/RouteGuard";
 import SuperAdminDashboard from "@/pages/superadmin/Dashboard";
+import { SuperAdminGuard } from "@/components/SuperAdminGuard";
 import RHPage from "@/pages/rh";
 import { SubscriptionBlockedScreen } from "@/components/SubscriptionBlockedScreen";
 import { getSubscriptionDetails } from "@shared/tenant";
@@ -253,8 +255,15 @@ const App = () => (
     <AuthProvider>
       <BrowserRouter>
         <Routes>
-          {/* Route super-admin sans tenant */}
-          <Route path="/superadmin/*" element={<SuperAdminDashboard />} />
+          {/* Route super-admin protégée par privilèges superAdmin */}
+          <Route
+            path="/superadmin/*"
+            element={
+              <SuperAdminGuard>
+                <SuperAdminDashboard />
+              </SuperAdminGuard>
+            }
+          />
           
           {/* Routes avec tenant */}
           <Route path="/:tenantId/*" element={
@@ -263,8 +272,8 @@ const App = () => (
             </TenantProvider>
           } />
           
-          {/* Racine et routes inexistantes -> 404 */}
-          <Route path="/" element={<NotFound />} />
+          {/* Portail racine multi-tenant et routes inexistantes -> 404 */}
+          <Route path="/" element={<TenantAccessPortal />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>

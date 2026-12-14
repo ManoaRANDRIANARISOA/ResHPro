@@ -28,7 +28,7 @@ const NotFound = ({
         <h1 className="text-2xl font-bold text-gray-900 mb-2">{title}</h1>
         <p className="text-gray-600 mb-6">{message}</p>
         <p className="text-xs text-gray-400">
-          Veuillez vérifier l'URL ou vous rapprocher de votre administrateur.
+          Veuillez vérifier l&apos;URL ou contacter votre administrateur ou responsable technique.
         </p>
       </div>
     </div>

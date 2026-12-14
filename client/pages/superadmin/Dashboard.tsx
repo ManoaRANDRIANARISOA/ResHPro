@@ -38,6 +38,8 @@ import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
 import PeopleAltIcon from "@mui/icons-material/PeopleAlt";
 import BusinessIcon from "@mui/icons-material/Business";
 import EventAvailableIcon from "@mui/icons-material/EventAvailable";
+import LogoutIcon from "@mui/icons-material/Logout";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   useAllTenants,
   useProvisionTenant,
@@ -50,7 +52,8 @@ import { format, addMonths, addDays } from "date-fns";
 import { fr } from "date-fns/locale";
 
 export default function SuperAdminDashboard() {
-  const { data: tenants = [], isLoading, refetch } = useAllTenants();
+  const { user, logout } = useAuth();
+  const { data: tenants = [], isLoading, refetch } = useAllTenants(Boolean(user?.superAdmin));
   const provision = useProvisionTenant();
   const updateSubscription = useUpdateTenantSubscription();
   const updateModules = useUpdateTenantModules();
@@ -349,11 +352,28 @@ export default function SuperAdminDashboard() {
             Gestion multi-locataires, cycle de vie des abonnements, modules activés et auto-restriction
           </Typography>
         </Box>
-        <Chip
-          icon={<BusinessIcon />}
-          label={`${kpis.total} Établissement${kpis.total > 1 ? "s" : ""} enregistré${kpis.total > 1 ? "s" : ""}`}
-          sx={{ fontWeight: 800, bgcolor: "#e0e7ff", color: "#3730a3", px: 1 }}
-        />
+        <Stack direction="row" spacing={1.5} alignItems="center">
+          <Chip
+            icon={<BusinessIcon />}
+            label={`${kpis.total} Établissement${kpis.total > 1 ? "s" : ""} enregistré${kpis.total > 1 ? "s" : ""}`}
+            sx={{ fontWeight: 800, bgcolor: "#e0e7ff", color: "#3730a3", px: 1 }}
+          />
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<LogoutIcon />}
+            onClick={() => void logout()}
+            sx={{
+              borderColor: "#cbd5e1",
+              color: "#334155",
+              fontWeight: 700,
+              textTransform: "none",
+              borderRadius: 2,
+            }}
+          >
+            Déconnexion
+          </Button>
+        </Stack>
       </Stack>
 
       {/* KPI METRICS OVERVIEW */}
