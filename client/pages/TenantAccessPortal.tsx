@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Navigate } from "react-router-dom";
 import {
   Box,
@@ -8,29 +9,49 @@ import {
   Container,
   Divider,
   CircularProgress,
-  Chip,
+  Grid,
+  Link,
 } from "@mui/material";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import PhoneInTalkIcon from "@mui/icons-material/PhoneInTalk";
 import EmailIcon from "@mui/icons-material/Email";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
-import HotelIcon from "@mui/icons-material/Hotel";
-import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import { getSubscriptionDetails } from "@shared/tenant";
 import { useAuth } from "@/contexts/AuthContext";
 
+const MISSI_HOME_URL = "https://missi-innovation.web.app/";
 const MISSI_HOTELLERIE_URL = "https://missi-innovation.web.app/hotellerie/resipro";
-const MISSI_DEMO_VISUELLE_URL = "https://missi-innovation.web.app/hotellerie/presentation-visuelle";
+const MISSI_DEMO_VISUELLE_URL =
+  "https://missi-innovation.web.app/hotellerie/presentation-visuelle";
+const RESIPRO_PREVIEW_IMAGE =
+  "https://missi-innovation.web.app/assets/img/resipro_01_dashboard.webp";
+
+const HIGHLIGHTS = [
+  {
+    title: "Hébergement",
+    detail: "Planning visuel des chambres sans surbooking",
+  },
+  {
+    title: "Restauration & Bar",
+    detail: "Caisse tactile & transfert direct sur note de chambre",
+  },
+  {
+    title: "Gestion & Légal",
+    detail: "Stocks, fiches techniques, RH & factures NIF/STAT",
+  },
+] as const;
 
 /**
  * Portail racine B2B multi-tenant (`/`).
  * Redirige automatiquement les utilisateurs déjà authentifiés vers leur établissement
- * et affiche une invite sobre accompagnée d'une présentation commerciale vers Missi Innovation
+ * et présente l'accès privé par lien d'établissement ainsi que l'offre ResiPro par Missi Innovation,
  * sans exposer de liste de clients ni de tenant de démonstration.
  */
 export default function TenantAccessPortal() {
   const { user, isAuthenticated, isLoading } = useAuth();
   const { contactCommercial } = getSubscriptionDetails(undefined);
+  const [previewFailed, setPreviewFailed] = useState(false);
 
   if (isLoading) {
     return (
@@ -42,12 +63,12 @@ export default function TenantAccessPortal() {
           alignItems: "center",
           justifyContent: "center",
           gap: 2,
-          background: "radial-gradient(circle at 50% 30%, #f8fafc 0%, #e2e8f0 100%)",
+          bgcolor: "#F8F5F0",
           p: 2,
         }}
       >
-        <CircularProgress size={36} />
-        <Typography variant="body2" color="text.secondary" fontWeight={500}>
+        <CircularProgress size={34} sx={{ color: "#7B533E" }} />
+        <Typography variant="body2" sx={{ color: "#624D42", fontWeight: 500 }}>
           Vérification de votre session...
         </Typography>
       </Box>
@@ -68,198 +89,410 @@ export default function TenantAccessPortal() {
       sx={{
         minHeight: "100vh",
         display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "radial-gradient(circle at 50% 25%, #f8fafc 0%, #e2e8f0 100%)",
-        py: 4,
-        px: 2,
+        flexDirection: "column",
+        bgcolor: "#F8F5F0",
+        color: "#3B2820",
       }}
     >
-      <Container maxWidth="sm">
-        <Stack spacing={2.5}>
-          <Paper
-            elevation={4}
-            sx={{
-              p: { xs: 3.5, sm: 4.5 },
-              borderRadius: 4,
-              textAlign: "center",
-              bgcolor: "#ffffff",
-              border: "1px solid #e2e8f0",
-              boxShadow:
-                "0 20px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04)",
-            }}
-          >
-            <Box
+      {/* Barre de marque sobre */}
+      <Box
+        component="header"
+        sx={{
+          borderBottom: "1px solid #E5DDD3",
+          bgcolor: "#FFFFFF",
+          py: 1.75,
+        }}
+      >
+        <Container maxWidth="lg">
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+            <Stack direction="row" alignItems="baseline" spacing={1.25}>
+              <Typography
+                variant="h6"
+                sx={{
+                  fontWeight: 800,
+                  letterSpacing: "-0.02em",
+                  color: "#3B2820",
+                }}
+              >
+                ResiPro
+              </Typography>
+              <Typography
+                variant="caption"
+                sx={{
+                  color: "#7B533E",
+                  fontWeight: 600,
+                  letterSpacing: "0.02em",
+                }}
+              >
+                par Missi Innovation
+              </Typography>
+            </Stack>
+
+            <Link
+              href={MISSI_HOTELLERIE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              underline="hover"
               sx={{
-                width: 56,
-                height: 56,
-                borderRadius: "50%",
-                bgcolor: "#eff6ff",
-                color: "#2563eb",
-                display: "flex",
+                display: "inline-flex",
                 alignItems: "center",
-                justifyContent: "center",
-                mx: "auto",
-                mb: 2,
+                gap: 0.5,
+                fontSize: "0.85rem",
+                fontWeight: 600,
+                color: "#5C3C2B",
               }}
             >
-              <LockOutlinedIcon sx={{ fontSize: 30 }} />
-            </Box>
+              Pôle Hôtellerie &amp; Restauration
+              <OpenInNewIcon sx={{ fontSize: 15 }} />
+            </Link>
+          </Stack>
+        </Container>
+      </Box>
 
-            <Typography variant="h5" fontWeight={800} color="#0f172a" gutterBottom>
-              Accès réservé par établissement
-            </Typography>
-
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5, lineHeight: 1.7 }}>
-              Chaque établissement dispose de sa propre adresse d&apos;accès sécurisée. Veuillez
-              utiliser le lien privé communiqué par votre administrateur ou contacter votre
-              responsable technique pour obtenir un lien d&apos;accès valide.
-            </Typography>
-
-            <Divider sx={{ my: 2 }} />
-
-            <Typography variant="subtitle2" fontWeight={700} color="#334155" mb={1.5}>
-              Besoin d&apos;assistance technique ?
-            </Typography>
-
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} justifyContent="center">
-              <Button
-                variant="contained"
-                startIcon={<PhoneInTalkIcon />}
-                href={`tel:${contactCommercial.telephone.replace(/\s+/g, "")}`}
+      {/* Contenu principal 2 colonnes */}
+      <Box
+        component="main"
+        sx={{
+          flex: 1,
+          display: "flex",
+          alignItems: "center",
+          py: { xs: 4, md: 6 },
+        }}
+      >
+        <Container maxWidth="lg">
+          <Grid container spacing={3.5} alignItems="stretch">
+            {/* Colonne gauche : Accès client privé */}
+            <Grid item xs={12} md={5}>
+              <Paper
+                elevation={0}
                 sx={{
-                  bgcolor: "#2563eb",
-                  fontWeight: 700,
-                  textTransform: "none",
-                  borderRadius: 2.5,
-                  whiteSpace: "nowrap",
-                  py: 1,
-                  "&:hover": { bgcolor: "#1d4ed8" },
+                  height: "100%",
+                  p: { xs: 3, sm: 4 },
+                  borderRadius: 3,
+                  bgcolor: "#FFFFFF",
+                  border: "1px solid #DFD5C9",
+                  boxShadow: "0 10px 30px -12px rgba(59, 40, 32, 0.08)",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
                 }}
               >
-                {contactCommercial.telephone}
-              </Button>
-              <Button
-                variant="outlined"
-                startIcon={<EmailIcon />}
-                href={`mailto:${contactCommercial.email}?subject=${encodeURIComponent("Demande d'accès établissement")}`}
-                sx={{
-                  borderColor: "#cbd5e1",
-                  color: "#334155",
-                  fontWeight: 700,
-                  textTransform: "none",
-                  borderRadius: 2.5,
-                  py: 1,
-                  "&:hover": { bgcolor: "#f8fafc" },
-                }}
-              >
-                Contacter le support
-              </Button>
-            </Stack>
-          </Paper>
+                <Box>
+                  <Box
+                    sx={{
+                      width: 48,
+                      height: 48,
+                      borderRadius: 2.5,
+                      bgcolor: "#EFE6DB",
+                      color: "#7B533E",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      mb: 2.5,
+                    }}
+                  >
+                    <LockOutlinedIcon sx={{ fontSize: 24 }} />
+                  </Box>
 
-          {/* Vitrine commerciale Missi Innovation — Pôle Hôtellerie & Restauration */}
-          <Paper
-            elevation={3}
-            sx={{
-              p: { xs: 3, sm: 3.5 },
-              borderRadius: 4,
-              background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
-              color: "#f8fafc",
-              border: "1px solid rgba(148, 163, 184, 0.2)",
-              boxShadow: "0 16px 30px -8px rgba(15, 23, 42, 0.35)",
-            }}
-          >
-            <Stack spacing={1.75} alignItems="flex-start">
-              <Chip
-                icon={<HotelIcon sx={{ color: "#93c5fd !important", fontSize: 16 }} />}
-                label="Missi Innovation • Pôle Hôtellerie & Restauration"
-                size="small"
-                sx={{
-                  bgcolor: "rgba(37, 99, 235, 0.22)",
-                  color: "#bfdbfe",
-                  fontWeight: 700,
-                  border: "1px solid rgba(147, 197, 253, 0.3)",
-                }}
-              />
+                  <Typography
+                    variant="overline"
+                    sx={{
+                      color: "#7B533E",
+                      fontWeight: 700,
+                      letterSpacing: "0.08em",
+                      display: "block",
+                      mb: 0.5,
+                    }}
+                  >
+                    Espace Clients
+                  </Typography>
 
-              <Typography variant="h6" fontWeight={800} lineHeight={1.3} color="#ffffff">
-                Vous gérez un hôtel, un lodge ou un restaurant ?
-              </Typography>
+                  <Typography
+                    variant="h5"
+                    sx={{
+                      fontWeight: 800,
+                      color: "#3B2820",
+                      lineHeight: 1.25,
+                      mb: 1.5,
+                    }}
+                  >
+                    Accès réservé par établissement
+                  </Typography>
 
-              <Typography variant="body2" sx={{ color: "#cbd5e1", lineHeight: 1.65 }}>
-                Pilotez votre établissement sur une seule plateforme avec{" "}
-                <strong style={{ color: "#ffffff" }}>ResiPro Suite</strong> : planning visuel des
-                chambres sans surbooking, caisse tactile bar/restaurant avec note sur chambre,
-                économat &amp; fiches techniques, RH &amp; paie, et facturation légale NIF/STAT.
-              </Typography>
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      color: "#624D42",
+                      lineHeight: 1.7,
+                    }}
+                  >
+                    Chaque établissement dispose de sa propre adresse sécurisée. Veuillez ouvrir le
+                    lien privé communiqué par votre administrateur pour accéder à votre espace de
+                    travail.
+                  </Typography>
+                </Box>
 
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1} flexWrap="wrap" useFlexGap>
-                {[
-                  "Zéro surbooking",
-                  "Note sur chambre & POS",
-                  "Stocks, RH & NIF/STAT",
-                ].map((label) => (
-                  <Stack key={label} direction="row" spacing={0.6} alignItems="center">
-                    <CheckCircleOutlineIcon sx={{ fontSize: 15, color: "#34d399" }} />
-                    <Typography variant="caption" sx={{ color: "#e2e8f0", fontWeight: 600 }}>
-                      {label}
-                    </Typography>
+                <Box sx={{ mt: 3.5 }}>
+                  <Divider sx={{ borderColor: "#EDE6DD", mb: 2.5 }} />
+
+                  <Typography
+                    variant="body2"
+                    sx={{ color: "#3B2820", fontWeight: 700, mb: 1.5 }}
+                  >
+                    Lien perdu ou besoin d&apos;assistance ?
+                  </Typography>
+
+                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1.25}>
+                    <Button
+                      variant="contained"
+                      startIcon={<PhoneInTalkIcon />}
+                      href={`tel:${contactCommercial.telephone.replace(/\s+/g, "")}`}
+                      sx={{
+                        bgcolor: "#7B533E",
+                        color: "#FFFFFF",
+                        fontWeight: 700,
+                        textTransform: "none",
+                        borderRadius: 2,
+                        whiteSpace: "nowrap",
+                        py: 1,
+                        px: 2,
+                        boxShadow: "none",
+                        "&:hover": { bgcolor: "#5C3C2B", boxShadow: "none" },
+                      }}
+                    >
+                      {contactCommercial.telephone}
+                    </Button>
+                    <Button
+                      variant="outlined"
+                      startIcon={<EmailIcon />}
+                      href={`mailto:${contactCommercial.email}?subject=${encodeURIComponent("Demande d'accès établissement ResiPro")}`}
+                      sx={{
+                        borderColor: "#D8CBB8",
+                        color: "#3B2820",
+                        fontWeight: 600,
+                        textTransform: "none",
+                        borderRadius: 2,
+                        py: 1,
+                        px: 2,
+                        "&:hover": {
+                          borderColor: "#7B533E",
+                          bgcolor: "#FBF8F3",
+                        },
+                      }}
+                    >
+                      Contacter le support
+                    </Button>
                   </Stack>
-                ))}
-              </Stack>
+                </Box>
+              </Paper>
+            </Grid>
 
-              <Stack
-                direction={{ xs: "column", sm: "row" }}
-                spacing={1.25}
-                sx={{ width: "100%", pt: 0.5 }}
+            {/* Colonne droite : Vitrine Missi Innovation — Pôle Hôtellerie & Restauration */}
+            <Grid item xs={12} md={7}>
+              <Paper
+                elevation={0}
+                sx={{
+                  height: "100%",
+                  p: { xs: 3, sm: 4 },
+                  borderRadius: 3,
+                  bgcolor: "#EFE6DB",
+                  border: "1px solid #D8CBB8",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
+                }}
               >
-                <Button
-                  variant="contained"
-                  endIcon={<OpenInNewIcon sx={{ fontSize: 16 }} />}
-                  href={MISSI_HOTELLERIE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  sx={{
-                    bgcolor: "#2563eb",
-                    color: "#ffffff",
-                    fontWeight: 700,
-                    textTransform: "none",
-                    borderRadius: 2.5,
-                    px: 2.2,
-                    py: 1,
-                    "&:hover": { bgcolor: "#1d4ed8" },
-                  }}
+                <Box>
+                  <Typography
+                    variant="overline"
+                    sx={{
+                      color: "#5C3C2B",
+                      fontWeight: 700,
+                      letterSpacing: "0.08em",
+                      display: "block",
+                      mb: 0.75,
+                    }}
+                  >
+                    Missi Innovation • Pôle Hôtellerie &amp; Restauration
+                  </Typography>
+
+                  <Typography
+                    variant="h4"
+                    sx={{
+                      fontWeight: 800,
+                      color: "#3B2820",
+                      lineHeight: 1.2,
+                      fontSize: { xs: "1.45rem", sm: "1.75rem" },
+                      mb: 1.25,
+                    }}
+                  >
+                    Équipez votre hôtel, lodge ou restaurant avec ResiPro Suite
+                  </Typography>
+
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      color: "#574339",
+                      lineHeight: 1.65,
+                      mb: 2.5,
+                    }}
+                  >
+                    Centralisez réservations, salle restaurant, économat et facturation conforme
+                    NIF/STAT dans un outil fiable — amorti dès la première nuitée louée par mois.
+                  </Typography>
+
+                  {!previewFailed && (
+                    <Box
+                      component="a"
+                      href={MISSI_DEMO_VISUELLE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      sx={{
+                        display: "block",
+                        mb: 2.5,
+                        borderRadius: 2,
+                        overflow: "hidden",
+                        border: "1px solid #D8CBB8",
+                        bgcolor: "#FFFFFF",
+                        boxShadow: "0 8px 20px -10px rgba(59, 40, 32, 0.22)",
+                        transition: "transform 160ms ease",
+                        "&:hover": { transform: "translateY(-2px)" },
+                      }}
+                    >
+                      <Box
+                        component="img"
+                        src={RESIPRO_PREVIEW_IMAGE}
+                        alt="Aperçu du tableau de bord ResiPro Suite — Missi Innovation"
+                        onError={() => setPreviewFailed(true)}
+                        sx={{
+                          display: "block",
+                          width: "100%",
+                          height: { xs: 170, sm: 210 },
+                          objectFit: "cover",
+                          objectPosition: "top center",
+                        }}
+                      />
+                    </Box>
+                  )}
+
+                  <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
+                    {HIGHLIGHTS.map((item) => (
+                      <Grid item xs={12} sm={4} key={item.title}>
+                        <Box
+                          sx={{
+                            p: 1.5,
+                            height: "100%",
+                            borderRadius: 2,
+                            bgcolor: "#FBF9F6",
+                            border: "1px solid #E2D6C8",
+                            borderTop: "3px solid #4A5D4E",
+                          }}
+                        >
+                          <Typography
+                            variant="subtitle2"
+                            sx={{ fontWeight: 700, color: "#3B2820", mb: 0.25 }}
+                          >
+                            {item.title}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            sx={{ color: "#624D42", lineHeight: 1.45, display: "block" }}
+                          >
+                            {item.detail}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                    ))}
+                  </Grid>
+                </Box>
+
+                <Stack
+                  direction={{ xs: "column", sm: "row" }}
+                  spacing={1.25}
+                  alignItems={{ xs: "stretch", sm: "center" }}
                 >
-                  Découvrir l&apos;offre Hôtellerie &amp; Resto
-                </Button>
-                <Button
-                  variant="outlined"
-                  endIcon={<OpenInNewIcon sx={{ fontSize: 16 }} />}
-                  href={MISSI_DEMO_VISUELLE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  sx={{
-                    borderColor: "rgba(203, 213, 225, 0.35)",
-                    color: "#e2e8f0",
-                    fontWeight: 600,
-                    textTransform: "none",
-                    borderRadius: 2.5,
-                    px: 2,
-                    py: 1,
-                    "&:hover": {
-                      borderColor: "#94a3b8",
-                      bgcolor: "rgba(255, 255, 255, 0.06)",
-                    },
-                  }}
-                >
-                  Voir les écrans
-                </Button>
-              </Stack>
-            </Stack>
-          </Paper>
-        </Stack>
-      </Container>
+                  <Button
+                    variant="contained"
+                    endIcon={<ArrowForwardIcon />}
+                    href={MISSI_HOTELLERIE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    sx={{
+                      bgcolor: "#3B2820",
+                      color: "#FFFFFF",
+                      fontWeight: 700,
+                      textTransform: "none",
+                      borderRadius: 2,
+                      py: 1.1,
+                      px: 2.5,
+                      boxShadow: "none",
+                      "&:hover": { bgcolor: "#261914", boxShadow: "none" },
+                    }}
+                  >
+                    Découvrir le pôle Hôtellerie &amp; Resto
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    endIcon={<OpenInNewIcon sx={{ fontSize: 16 }} />}
+                    href={MISSI_DEMO_VISUELLE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    sx={{
+                      borderColor: "#BFA995",
+                      color: "#3B2820",
+                      bgcolor: "#FBF9F6",
+                      fontWeight: 600,
+                      textTransform: "none",
+                      borderRadius: 2,
+                      py: 1.1,
+                      px: 2,
+                      "&:hover": {
+                        borderColor: "#7B533E",
+                        bgcolor: "#FFFFFF",
+                      },
+                    }}
+                  >
+                    Voir la présentation visuelle
+                  </Button>
+                </Stack>
+              </Paper>
+            </Grid>
+          </Grid>
+        </Container>
+      </Box>
+
+      {/* Pied de page discret */}
+      <Box
+        component="footer"
+        sx={{
+          borderTop: "1px solid #E5DDD3",
+          py: 2,
+          bgcolor: "#FBF9F6",
+        }}
+      >
+        <Container maxWidth="lg">
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            justifyContent="space-between"
+            alignItems="center"
+            spacing={1}
+          >
+            <Typography variant="caption" sx={{ color: "#786357" }}>
+              ResiPro Suite — Solution dédiée aux établissements d&apos;hébergement et de
+              restauration
+            </Typography>
+            <Link
+              href={MISSI_HOME_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              underline="hover"
+              sx={{ fontSize: "0.75rem", fontWeight: 600, color: "#7B533E" }}
+            >
+              Missi Innovation • missi-innovation.web.app
+            </Link>
+          </Stack>
+        </Container>
+      </Box>
     </Box>
   );
 }
